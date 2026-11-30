@@ -8,3 +8,6 @@ checkpoint_path: "s3ckpt://bucket-audit-uat/checkpoints"
 # StarRocks audit: the AuditLoader staging table the bronze task reads (the one shared StarRocks instance;
 # every environment pulls the same stream). Host, port and login come from the platform.
 starrocks_audit_table: "starrocks_audit_db__.starrocks_audit_tbl__"
+# Polaris audit: the StarRocks catalog and database of the platform's read-only views over Polaris's
+# catalog events and Iceberg scan and commit reports (one Polaris; every environment pulls the same stream).
+polaris_audit_source: "polaris_audit.audit_export"

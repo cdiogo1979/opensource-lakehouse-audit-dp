@@ -1,6 +1,6 @@
 # Open Source Lakehouse Audit
 
-This repository is the **`audit` data product**: the lakehouse's audit and observability data. Each audited source is a subproject that lands that source's records as Iceberg tables (bronze, silver) and serves curated StarRocks views (gold). The first source is StarRocks itself: every query, login and platform action executed in StarRocks ([`starrocks`](#subprojects)). Later sources (RustFS object access, Airflow runs, Polaris catalog events, Spark lineage) follow the same pattern.
+This repository is the **`audit` data product**: the lakehouse's audit and observability data. Each audited source is a subproject that lands that source's records as Iceberg tables (bronze, silver) and serves curated StarRocks views (gold). The first source is StarRocks itself: every query, login and platform action executed in StarRocks ([`starrocks`](#subprojects)). The second is Polaris: every catalog call and every Iceberg table read and write reported to it, by Spark (Jupyter, Airflow) and StarRocks ([`polaris`](#polaris-polaris-catalog-audit)). Later sources (RustFS object access, Airflow runs, Spark lineage) follow the same pattern.
 
 Like every data product repository, it holds Spark code, environment settings and the declarations of its Airflow workflows, but no DAG-building logic, infrastructure or credentials: the lakehouse platform ([`opensource-lakehouse-infra`](https://github.com/cdiogo1979/opensource-lakehouse-infra)) turns the workflow declarations into Airflow DAGs, runs them in Spark containers, and gives each run the product's write credentials.
 
@@ -74,6 +74,9 @@ workflows/                 One JSON file per Airflow DAG (see the reference belo
   starrocks/                 subproject "starrocks" (StarRocks query audit; see Subprojects)
     starrocks_audit.json       hourly (minute 20): StarRocks audit log into bronze, then the two silver tables
     starrocks_deploy.json      manual: creates the bronze table
+  polaris/                   subproject "polaris" (Polaris catalog audit; see Subprojects)
+    polaris_audit.json         hourly (minute 50): Polaris events and scan and commit reports into bronze, then silver
+    polaris_deploy.json        manual: creates the three bronze tables
 dags/
   lakehouse.py             The platform stub: the only file allowed in dags/
 notebooks/
@@ -84,16 +87,22 @@ notebooks/
     jupyter_environment_resolver.py   Jupyter start-up: the clone, the environment, spark and config (%run)
     audit_sql.py             audit logic shared by every source: SQL tokenizer, credential redaction,
                              literal masking, statement categories, actors, product scope, table names
+    polaris_audit.py         the Polaris source's contracts, row mapping, operation categories, filter masking
   workload/                Spark jobs (Jupytext py:percent files, also notebooks), per subproject
     starrocks/               the entry points of workflows/starrocks/, in layer folders
       bronze/bronze_ingestion.py            pulls new StarRocks audit rows into bronze (watermark minus a lookback)
       deploy/deploy_bronze_table.py         creates or checks the bronze table
       silver/silver_processing.py           streams bronze into silver, insert-only
       ops/ops_generate_sample_events.py     dev only, optional: synthetic audit rows in the dev bronze table
+    polaris/                 the entry points of workflows/polaris/
+      bronze/bronze_ingestion.py            pulls new Polaris events and reports into the three bronze tables
+      deploy/deploy_bronze_tables.py        creates or checks the three bronze tables
+      silver/silver_processing.py           streams each bronze table into silver, insert-only
 materialized_views/        StarRocks materialized views, deployed by the platform to UAT and prod, per subproject
   starrocks/                 mv_starrocks_user_day, _product_day, _table_day, _slow_failed, _login_day
+  polaris/                   mv_polaris_table_read_day, _table_write_day, _catalog_change, _principal_day
 configs/                   Non-secret settings: dev.yml, uat.yml, prod.yml, optional <product>/<env>.yml
-tests/                     pytest and Hypothesis tests: workload_foundation/ (shared helpers), starrocks/
+tests/                     pytest and Hypothesis tests: workload_foundation/ (shared helpers), starrocks/, polaris/
 scripts/code_quality.sh    lint, flake8, bandit (used by CI)
 Jenkinsfile                CI checks (no deployment)
 requirements.txt           Extra Python packages for the workload code, on top of the platform's set (none today)
@@ -380,6 +389,37 @@ There is one StarRocks instance, so every environment (prod, uat and dev) pulls 
   - `unparsed` rows (payload unreadable) are kept with the raw payload and counted in the run's summary log; gold views ignore them;
   - re-running `starrocks_deploy` is safe: it never alters an existing table and fails if the columns differ from the contract.
 - **Limits**: tables named in SQL are found by a tokenizer, not a full parser, so unusual syntax can be missed; audit rows older than the staging table's 7 days can't be pulled again.
+
+### `polaris`: Polaris catalog audit
+
+Every call to the Polaris catalog (loads, commits, creates, drops, renames; principals, roles and grants) and every Iceberg table read and write reported to Polaris, landed every hour. Spark (Jupyter and Airflow) reports its scans and commits; StarRocks reports its scans as its catalog identity `service-account-srv-starrocks`. Built by intent `20261126-polaris-catalog-audit` with the platform's `20261126-polaris-audit-capture`; the design is in `aidlc-docs/current/` until the intent closes, then in `aidlc-docs/knowledge/polaris/`.
+
+```text
+Polaris --persisted by the platform (30 days)--> StarRocks catalog polaris_audit.audit_export.{polaris_events, polaris_scan_reports, polaris_commit_reports}
+  --polaris_audit at :50, task 1: bronze_ingestion.py (per source: watermark - 30 min)--> *_pg_brz (3)
+  --task 2: silver_processing.py--> polaris_catalog_event, polaris_scan_report, polaris_commit_report
+  --views refresh at :05--> mv_polaris_* (no payloads, properties or filters)
+```
+
+There is one Polaris, so every environment (prod, uat and dev) pulls the same real stream into its own bronze tables.
+
+| Layer | Table or view | What it holds |
+|---|---|---|
+| bronze | `polaris_catalog_event_pg_brz`, `polaris_scan_report_pg_brz`, `polaris_commit_report_pg_brz` | The view rows as pulled: id (`event_id` or `report_id`), `event_time` (UTC), `payload` (the row as canonical JSON), `copied_at`, `copy_task`. Append-only; a row can appear twice (the lookback). Created by `deploy/deploy_bronze_tables.py`. |
+| silver | `polaris_catalog_event` | One row per event: a `BEFORE_` and an `AFTER_` row per call, sharing `request_id` (a call that failed or was denied has only the `before` row). `phase`, `operation`, `operation_category` (`read`, `write`, `ddl`, `admin`, `config`, `other`), principal and actor type, catalog, namespace, object, data product and environment, table UUID, location and snapshot, `properties` (JSON, secret-named keys as `***`), `payload`. |
+| silver | `polaris_scan_report` | One row per scan: principal, actor type, engine, table, snapshot, `filter_expression` (as Iceberg sent it: values already replaced by `(hash-…)` or `(date-…)` placeholders), `filter_masked` (every value as `?`), projected columns, result files and bytes, manifests, planning time. |
+| silver | `polaris_commit_report` | One row per commit: principal, actor type, engine, table, snapshot, operation (`append`, `overwrite`, `delete`, `replace`), files, records and bytes added, removed and total, duration, attempts. |
+| gold | `mv_polaris_table_read_day` | Scans, result files, bytes and planning time per day, table, principal, actor type and engine. |
+| gold | `mv_polaris_table_write_day` | Commits, records, files and bytes added and removed per day, table, principal, actor type and operation. |
+| gold | `mv_polaris_catalog_change` | Catalog changes (`ddl` and `admin` calls), one row per call, with whether it completed. |
+| gold | `mv_polaris_principal_day` | Calls, attempts and incomplete calls per day, principal, actor type, product, environment and category. |
+
+- **Access**: owners and developers read the namespace; analysts read only the production MV database, whose views never select `payload`, `properties`, `metadata`, `filter_expression` or `filter_masked`.
+- **Connection**: the platform's `lakehouse_starrocks.connect()`, as for `starrocks`; the product file's `platform_sources.polaris_audit: read` gives the writer, owners and developers the catalog `polaris_audit` (config `polaris_audit_source`).
+- **Shared logic**: `notebooks/common/polaris_audit.py` (pure Python, reusing `audit_sql`'s actors and scope; tested with examples and Hypothesis properties in `tests/polaris/`).
+- **First deployment**: after the platform intent, run `audit-uat-polaris_deploy` (then `audit-main-...`) to create bronze; `polaris_audit` then runs hourly and the views are deployed with the bundle. In dev (Jupyter): `deploy/deploy_bronze_tables.py`, `bronze/bronze_ingestion.py`, `silver/silver_processing.py`.
+- **Operations**: a failed source doesn't stop the others, but fails the task (it retries once); missed runs are caught up for gaps up to Polaris's 30 days (`lookback_minutes` up to 43200); to reprocess a source, delete only its checkpoint `<checkpoint_path>/polaris/<silver table>`.
+- **Limits**: some Polaris operations record only their `AFTER_` event (for example `LOAD_TABLE`), so `incomplete` in `mv_polaris_principal_day` counts only failures of operations that record both phases; Polaris doesn't record its `CHECK_EXISTS_TABLE` calls (platform filter) or a table-creating write's commit report; events still buffered when Polaris stops abruptly are lost; StarRocks scans name StarRocks' catalog identity, not the person who ran the query (that is in `starrocks`).
 
 ## How-to
 
