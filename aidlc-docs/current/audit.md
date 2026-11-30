@@ -97,3 +97,13 @@ The complete audit history through intent `20261126-polaris-catalog-audit` is pr
 **Email**: cdiogo@gmail.com
 
 ---
+
+## Build and Test in uat
+**Timestamp**: 2026-11-30T15:03:00Z
+**User Input**: "all good" (PR #10 merged into uat, airflow_deploy and airflow_audit run) / "i triggered the execution"
+**AI Response**: "uat passed U-1 to U-9: deploy and load succeeded (the first bronze try failed because the scheduled run started a minute before the deploy; the retry succeeded); bronze matches the source; silver one row per key, latest versions match the source, the manual 15:00 run updated re-pulled runs (run 280 running → success, partition and first copy kept); classification, redaction and argument names as designed; the four gold views deployed and refreshed. The new gold views show audit starrocks_audit failing nearly every hour 2026-11-27 to 2026-11-30 morning (logs lost; reported as a follow-up); the 14:20 runs succeeded after Airflow's recreation."
+**Context**: CONSTRUCTION - Build and Test complete; DEPLOY next.
+**User**: cdiogo1979
+**Email**: cdiogo@gmail.com
+
+---
