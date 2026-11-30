@@ -1,0 +1,10 @@
+{
+  "apiVersion": "lakehouse.local/workflow/v1",
+  "name": "polaris_deploy",
+  "description": "Manual: creates the Polaris audit bronze tables (polaris_catalog_event_pg_brz, polaris_scan_report_pg_brz, polaris_commit_report_pg_brz) if they are missing, and checks them otherwise. Run once per environment before the first polaris_audit run.",
+  "schedule": null,
+  "tags": ["polaris", "audit", "deploy"],
+  "tasks": [
+    {"name": "polaris_audit_brz_create", "entrypoint": "deploy/deploy_bronze_tables.py"}
+  ]
+}
