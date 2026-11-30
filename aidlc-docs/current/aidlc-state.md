@@ -3,7 +3,7 @@
 ## Project Information
 - Project Type: Brownfield
 - Start Date: 2026-11-30T10:01:23Z
-- Current Stage: CONSTRUCTION - Build and Test
+- Current Stage: DEPLOY - production promotion
 - Intent: Third source of the audit data product: Airflow jobs (DAG runs, task attempts, and Airflow's own audit log of user and API actions), for every product's DAGs, landed hourly as bronze, silver and masked gold views.
 - Intent ID: 20261130-airflow-job-audit
 - Previous Intent: aidlc-docs/archive/20261126-polaris-catalog-audit (closed)
@@ -34,7 +34,7 @@
 - [x] Functional Design — approved 2026-11-30 (`construction/airflow/functional-design/`)
 - [x] NFR Requirements, NFR Design, Infrastructure Design — SKIP
 - [x] Code Generation — approved 2026-11-30 (`construction/airflow/code/summary.md`)
-- [ ] Build and Test — in progress (uat)
+- [x] Build and Test — passed in uat 2026-11-30 (`construction/build-and-test/build-and-test-summary.md`); production after promotion
 ### DEPLOY PHASE
 - [ ] Deploy handoff
 
@@ -49,7 +49,7 @@
 <!-- intent-lifecycle:start -->
 ```json
 {
-  "current_stage": "CONSTRUCTION - Build and Test",
+  "current_stage": "DEPLOY - Deploy",
   "intent_id": "20261130-airflow-job-audit",
   "name": "Airflow Job Audit",
   "previous_intent": "aidlc-docs/archive/20261126-polaris-catalog-audit",
