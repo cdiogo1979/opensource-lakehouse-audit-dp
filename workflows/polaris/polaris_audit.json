@@ -1,0 +1,11 @@
+{
+  "apiVersion": "lakehouse.local/workflow/v1",
+  "name": "polaris_audit",
+  "description": "Hourly Polaris audit load: bronze pulls Polaris's new catalog events and Iceberg scan and commit reports from the StarRocks catalog polaris_audit into three bronze tables (from each bronze watermark minus 30 minutes); silver then merges them insert-only into polaris_catalog_event, polaris_scan_report and polaris_commit_report. Minute 50, apart from starrocks_audit (20); gold views refresh at minute 5.",
+  "schedule": "50 * * * *",
+  "tags": ["polaris", "audit", "bronze", "silver"],
+  "tasks": [
+    {"name": "polaris_audit_brz_load", "entrypoint": "bronze/bronze_ingestion.py", "retries": 1, "retry_delay_seconds": 300, "execution_timeout_seconds": 1800},
+    {"name": "polaris_audit_load", "entrypoint": "silver/silver_processing.py", "runs_after": ["polaris_audit_brz_load"], "retries": 1, "retry_delay_seconds": 300, "execution_timeout_seconds": 2400}
+  ]
+}
