@@ -1,6 +1,6 @@
 # Open Source Lakehouse Audit
 
-This repository is the **`audit` data product**: the lakehouse's audit and observability data. Each audited source is a subproject that lands that source's records as Iceberg tables (bronze, silver) and serves curated StarRocks views (gold). The first source is StarRocks itself: every query, login and platform action executed in StarRocks ([`starrocks`](#subprojects)). The second is Polaris: every catalog call and every Iceberg table read and write reported to it, by Spark (Jupyter, Airflow) and StarRocks ([`polaris`](#polaris-polaris-catalog-audit)). Later sources (RustFS object access, Airflow runs, Spark lineage) follow the same pattern.
+This repository is the **`audit` data product**: the lakehouse's audit and observability data. Each audited source is a subproject that lands that source's records as Iceberg tables (bronze, silver) and serves curated StarRocks views (gold). The first source is StarRocks itself: every query, login and platform action executed in StarRocks ([`starrocks`](#subprojects)). The second is Polaris: every catalog call and every Iceberg table read and write reported to it, by Spark (Jupyter, Airflow) and StarRocks ([`polaris`](#polaris-polaris-catalog-audit)). The third is Airflow: every DAG run, task try and audit log entry, for every product's workflows ([`airflow`](#airflow-airflow-job-audit)). Later sources (RustFS object access, Spark lineage) follow the same pattern.
 
 Like every data product repository, it holds Spark code, environment settings and the declarations of its Airflow workflows, but no DAG-building logic, infrastructure or credentials: the lakehouse platform ([`opensource-lakehouse-infra`](https://github.com/cdiogo1979/opensource-lakehouse-infra)) turns the workflow declarations into Airflow DAGs, runs them in Spark containers, and gives each run the product's write credentials.
 
@@ -77,6 +77,9 @@ workflows/                 One JSON file per Airflow DAG (see the reference belo
   polaris/                   subproject "polaris" (Polaris catalog audit; see Subprojects)
     polaris_audit.json         hourly (minute 50): Polaris events and scan and commit reports into bronze, then silver
     polaris_deploy.json        manual: creates the three bronze tables
+  airflow/                   subproject "airflow" (Airflow job audit; see Subprojects)
+    airflow_audit.json         hourly (minute 35): changed DAG runs and task tries and new audit log rows into bronze, then silver
+    airflow_deploy.json        manual: creates the four bronze tables
 dags/
   lakehouse.py             The platform stub: the only file allowed in dags/
 notebooks/
@@ -88,6 +91,7 @@ notebooks/
     audit_sql.py             audit logic shared by every source: SQL tokenizer, credential redaction,
                              literal masking, statement categories, actors, product scope, table names
     polaris_audit.py         the Polaris source's contracts, row mapping, operation categories, filter masking
+    airflow_audit.py         the Airflow source's contracts, row mapping, DAG scope, actors, redaction, latest version
   workload/                Spark jobs (Jupytext py:percent files, also notebooks), per subproject
     starrocks/               the entry points of workflows/starrocks/, in layer folders
       bronze/bronze_ingestion.py            pulls new StarRocks audit rows into bronze (watermark minus a lookback)
@@ -98,11 +102,16 @@ notebooks/
       bronze/bronze_ingestion.py            pulls new Polaris events and reports into the three bronze tables
       deploy/deploy_bronze_tables.py        creates or checks the three bronze tables
       silver/silver_processing.py           streams each bronze table into silver, insert-only
+    airflow/                 the entry points of workflows/airflow/
+      bronze/bronze_ingestion.py            pulls changed runs and tries and new audit log rows into the four bronze tables
+      deploy/deploy_bronze_tables.py        creates or checks the four bronze tables
+      silver/silver_processing.py           streams each bronze table into silver: runs and tries upserted, the log insert-only
 materialized_views/        StarRocks materialized views, deployed by the platform to UAT and prod, per subproject
   starrocks/                 mv_starrocks_user_day, _product_day, _table_day, _slow_failed, _login_day
   polaris/                   mv_polaris_table_read_day, _table_write_day, _catalog_change, _principal_day
+  airflow/                   mv_airflow_run_day, _task_failure_day, _user_action_day, _failed_run
 configs/                   Non-secret settings: dev.yml, uat.yml, prod.yml, optional <product>/<env>.yml
-tests/                     pytest and Hypothesis tests: workload_foundation/ (shared helpers), starrocks/, polaris/
+tests/                     pytest and Hypothesis tests: workload_foundation/ (shared helpers), starrocks/, polaris/, airflow/
 scripts/code_quality.sh    lint, flake8, bandit (used by CI)
 Jenkinsfile                CI checks (no deployment)
 requirements.txt           Extra Python packages for the workload code, on top of the platform's set (none today)
@@ -420,6 +429,38 @@ There is one Polaris, so every environment (prod, uat and dev) pulls the same re
 - **First deployment**: after the platform intent, run `audit-uat-polaris_deploy` (then `audit-main-...`) to create bronze; `polaris_audit` then runs hourly and the views are deployed with the bundle. In dev (Jupyter): `deploy/deploy_bronze_tables.py`, `bronze/bronze_ingestion.py`, `silver/silver_processing.py`.
 - **Operations**: a failed source doesn't stop the others, but fails the task (it retries once); missed runs are caught up for gaps up to Polaris's 30 days (`lookback_minutes` up to 43200); to reprocess a source, delete only its checkpoint `<checkpoint_path>/polaris/<silver table>`.
 - **Limits**: some Polaris operations record only their `AFTER_` event (for example `LOAD_TABLE`), so `incomplete` in `mv_polaris_principal_day` counts only failures of operations that record both phases; Polaris doesn't record its `CHECK_EXISTS_TABLE` calls (platform filter) or a table-creating write's commit report; events still buffered when Polaris stops abruptly are lost; StarRocks scans name StarRocks' catalog identity, not the person who ran the query (that is in `starrocks`).
+
+### `airflow`: Airflow job audit
+
+Every Airflow DAG run and task try of every product's workflows (who or what triggered it, how it ended, how long it took and how late it started), and Airflow's audit log (task state changes, CLI commands, UI and API actions by user), landed every hour. Built by intent `20261130-airflow-job-audit` with the platform's `20261130-airflow-audit-exposure`; the design is in `aidlc-docs/current/` until the intent closes, then in `aidlc-docs/knowledge/airflow/`.
+
+```text
+Airflow's metadata database --exposed by the platform--> StarRocks catalog airflow_audit.audit_export.{airflow_dag_runs, airflow_task_instances, airflow_task_instance_history, airflow_log}
+  --airflow_audit at :35, task 1: bronze_ingestion.py (per source: changed since watermark - 30 min)--> airflow_*_db_brz (4)
+  --task 2: silver_processing.py--> airflow_dag_run, airflow_task_attempt (latest version), airflow_audit_log (insert-only)
+  --views refresh at :45--> mv_airflow_* (no argument values, extra, commands or hosts)
+```
+
+There is one Airflow, so every environment (prod, uat and dev) pulls the same real stream into its own bronze tables.
+
+| Layer | Table or view | What it holds |
+|---|---|---|
+| bronze | `airflow_dag_run_db_brz`, `airflow_task_instance_db_brz`, `airflow_task_history_db_brz`, `airflow_log_db_brz` | The view rows as pulled: id (`id` or `task_instance_id`), `event_time` (the row's change time, UTC), `payload` (the row as canonical JSON), `copied_at`, `copy_task`. Append-only: a run or try is pulled again each time it changes, so bronze holds every version seen. Created by `deploy/deploy_bronze_tables.py`. |
+| silver | `airflow_dag_run` | One row per run at its latest version: DAG, data product, environment and workflow (from `<product>-main\|uat-<workflow>`), run type, trigger, triggering user and actor type (`scheduler`, `person`, `product_writer`, `platform_service`), state, `failed`, times, run, queue and delay durations (seconds), `conf` (secret-named values as `***`), `conf_argument_names` (`task.argument`). |
+| silver | `airflow_task_attempt` | One row per task try (current tries and earlier ones together) at its latest version: state, `attempted` (try > 0), `failed`, `retried`, times, duration, operator, pool, queue, host. Tasks that never ran (`upstream_failed`) are kept with `attempted = false`. |
+| silver | `airflow_audit_log` | One row per audit log entry: event and `event_category` (`task_state`, `cli`, `user_action`), DAG and task, actor and actor type, `command` (CLI command line) and `extra`, both with secret values as `***`. |
+| gold | `mv_airflow_run_day` | Runs, failed runs, average and longest duration and delay per day, DAG, run type, actor type and state. |
+| gold | `mv_airflow_task_failure_day` | Attempts, failed and retried attempts, upstream failures per day, DAG and task. |
+| gold | `mv_airflow_user_action_day` | CLI and UI/API actions per day, actor, actor type, event and product. |
+| gold | `mv_airflow_failed_run` | One row per failed run, with argument names (never values) and the tasks with a failed try. |
+
+- **Access**: owners and developers read the namespace; analysts read only the production MV database, whose views never select `conf`, `extra`, `command`, hostnames or `payload`.
+- **Connection**: the platform's `lakehouse_starrocks.connect()`, as for `starrocks`; the product file's `platform_sources.airflow_audit: read` gives the writer, owners and developers the catalog `airflow_audit` (config `airflow_audit_source`).
+- **Latest version**: runs and tries change while they run, so silver upserts them on their natural key (run id; DAG, run, task, map index and try number), replacing a row only with a newer `updated_at`. `event_date` (the partition: the day the run was due, or the try's first known time) is set once and never updated.
+- **Shared logic**: `notebooks/common/airflow_audit.py` (pure Python, reusing `audit_sql`'s actors and `polaris_audit`'s redaction; tested with examples and Hypothesis properties in `tests/airflow/`).
+- **First deployment**: after the platform intent, run `audit-uat-airflow_deploy` (then `audit-main-...`) to create bronze; `airflow_audit` then runs hourly and the views are deployed with the bundle. In dev (Jupyter): `deploy/deploy_bronze_tables.py`, `bronze/bronze_ingestion.py`, `silver/silver_processing.py`.
+- **Operations**: a failed source doesn't stop the others, but fails the task (it retries once); missed runs are caught up from the watermark (Airflow keeps its rows); to reprocess a source, delete only its checkpoint `<checkpoint_path>/airflow/<source>` (`dag_run`, `task_instance`, `task_history`, `audit_log`: one per source, since two sources feed `airflow_task_attempt`). The platform's `start-airflow` drops and re-creates the views for about a minute; a run in that window fails and the next one catches up.
+- **Limits**: a task that never ran (try 0) and is later scheduled as try 1 keeps a stale try-0 row; Airflow hides only the secrets it knows of in its audit log, and run arguments are as triggered (secret-named keys are redacted here); a DAG id outside `<product>-main|uat-<workflow>` has no product.
 
 ## How-to
 

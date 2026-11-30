@@ -1,0 +1,10 @@
+{
+  "apiVersion": "lakehouse.local/workflow/v1",
+  "name": "airflow_deploy",
+  "description": "Manual: creates the Airflow audit bronze tables (airflow_dag_run_db_brz, airflow_task_instance_db_brz, airflow_task_history_db_brz, airflow_log_db_brz) if they are missing, and checks them otherwise. Run once per environment before the first airflow_audit run.",
+  "schedule": null,
+  "tags": ["airflow", "audit", "deploy"],
+  "tasks": [
+    {"name": "airflow_audit_brz_create", "entrypoint": "deploy/deploy_bronze_tables.py"}
+  ]
+}

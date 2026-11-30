@@ -18,7 +18,7 @@ This is a lakehouse **data product repository**. [README.md](README.md) is the c
 - `aidlc-docs/archive/<intent-id>/`: immutable snapshots and summaries of closed intents. Never edit archived history.
 
 ## Subproject layout
-Every subproject has a folder with the **same name** under `workflows/` and `notebooks/workload/` (and `materialized_views/` and, for AI-DLC work, `aidlc-docs/knowledge/`). This repository is the **`audit` data product**: one subproject per audited source. Its subprojects are `starrocks` (StarRocks query audit, intent `20261125-starrocks-query-audit`) and `polaris` (Polaris catalog audit, intent `20261126-polaris-catalog-audit`: `polaris_audit.json`, `polaris_deploy.json`, `bronze/bronze_ingestion.py`, `silver/silver_processing.py`, `deploy/deploy_bronze_tables.py`, `notebooks/common/polaris_audit.py`, four `mv_polaris_*` views). `starrocks` uses:
+Every subproject has a folder with the **same name** under `workflows/` and `notebooks/workload/` (and `materialized_views/` and, for AI-DLC work, `aidlc-docs/knowledge/`). This repository is the **`audit` data product**: one subproject per audited source. Its subprojects are `starrocks` (StarRocks query audit, intent `20261125-starrocks-query-audit`) and `polaris` (Polaris catalog audit, intent `20261126-polaris-catalog-audit`: `polaris_audit.json`, `polaris_deploy.json`, `bronze/bronze_ingestion.py`, `silver/silver_processing.py`, `deploy/deploy_bronze_tables.py`, `notebooks/common/polaris_audit.py`, four `mv_polaris_*` views) and `airflow` (Airflow job audit, intent `20261130-airflow-job-audit`: `airflow_audit.json`, `airflow_deploy.json`, the same three notebooks, `notebooks/common/airflow_audit.py`, four `mv_airflow_*` views; its checkpoints are per source, `<checkpoint_path>/airflow/<source>`, because two streams feed `airflow_task_attempt`). `starrocks` uses:
 
 ```text
 workflows/
@@ -83,7 +83,7 @@ aidlc-docs/knowledge/
   - one statement per file: `CREATE MATERIALIZED VIEW ${mv_database}.<file name>`, a `COMMENT` describing it, a `REFRESH` clause, and `${catalog}.${namespace}.<table>` for every source table; no other placeholder or statement; read silver (or gold) tables, never bronze;
   - don't write the `lakehouse-mv` marker yourself: the platform adds it; removing a file drops the deployed view;
   - add a test for the view's intent (as `tests/starrocks/test_materialized_views.py` does).
-- **Tests of notebooks with the same file name in several subprojects** (`bronze_ingestion.py`): load them by path under a unique module name (`tests/polaris/conftest.py` `load_notebook`), not from `sys.path`.
+- **Tests of notebooks with the same file name in several subprojects** (`bronze_ingestion.py`): load them by path under a unique module name (`tests/polaris/conftest.py` `load_notebook`; `tests/airflow/airflow_testing.py` for `airflow`, a uniquely named module because `from conftest import` resolves to whichever subproject's `conftest` loaded first), not from `sys.path`.
 - **Security alerts** (Dependabot):
   - a dependency fix is a normal change: branch, pull request (CI), `uat`, then `main`; bump only `requirements.txt` or `requirements-dev.txt`;
   - never pin, override or add a platform package (pandas, pyarrow, PySpark, ...) here to fix an alert: that is a change to the platform's lock, in the platform repository;

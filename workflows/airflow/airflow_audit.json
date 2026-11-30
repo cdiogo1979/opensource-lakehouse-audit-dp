@@ -1,0 +1,11 @@
+{
+  "apiVersion": "lakehouse.local/workflow/v1",
+  "name": "airflow_audit",
+  "description": "Hourly Airflow audit load: bronze pulls Airflow's changed DAG runs, task instances, earlier task tries and new audit log rows from the StarRocks catalog airflow_audit into four bronze tables (from each bronze watermark minus 30 minutes); silver then upserts the latest version of each run and try into airflow_dag_run and airflow_task_attempt, and inserts new rows into airflow_audit_log. Minute 35, apart from starrocks_audit (20) and polaris_audit (50); its gold views refresh at minute 45.",
+  "schedule": "35 * * * *",
+  "tags": ["airflow", "audit", "bronze", "silver"],
+  "tasks": [
+    {"name": "airflow_audit_brz_load", "entrypoint": "bronze/bronze_ingestion.py", "retries": 1, "retry_delay_seconds": 300, "execution_timeout_seconds": 1800},
+    {"name": "airflow_audit_load", "entrypoint": "silver/silver_processing.py", "runs_after": ["airflow_audit_brz_load"], "retries": 1, "retry_delay_seconds": 300, "execution_timeout_seconds": 2400}
+  ]
+}
