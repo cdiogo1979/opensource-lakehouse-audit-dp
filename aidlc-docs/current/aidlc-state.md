@@ -36,7 +36,7 @@
 - [x] Code Generation — approved 2026-11-30 (`construction/airflow/code/summary.md`)
 - [x] Build and Test — passed in uat 2026-11-30 (`construction/build-and-test/build-and-test-summary.md`); production after promotion
 ### DEPLOY PHASE
-- [ ] Deploy handoff
+- [x] Deploy handoff — PRs #10, #11, #12 merged; production loaded 2026-11-30 15:04Z
 
 ## Extension Configuration
 | Extension | Enabled | Decided At |
@@ -49,11 +49,13 @@
 <!-- intent-lifecycle:start -->
 ```json
 {
+  "archive": "aidlc-docs/archive/20261130-airflow-job-audit",
   "current_stage": "DEPLOY - Deploy",
   "intent_id": "20261130-airflow-job-audit",
   "name": "Airflow Job Audit",
   "previous_intent": "aidlc-docs/archive/20261126-polaris-catalog-audit",
-  "status": "ACTIVE"
+  "status": "CLOSED",
+  "summary": "aidlc-docs/archive/20261130-airflow-job-audit/intent-summary.md"
 }
 ```
 <!-- intent-lifecycle:end -->
