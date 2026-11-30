@@ -11,3 +11,6 @@ starrocks_audit_table: "starrocks_audit_db__.starrocks_audit_tbl__"
 # Polaris audit: the StarRocks catalog and database of the platform's read-only views over Polaris's
 # catalog events and Iceberg scan and commit reports (one Polaris; every environment pulls the same stream).
 polaris_audit_source: "polaris_audit.audit_export"
+# Airflow audit: the StarRocks catalog and database of the platform's read-only views over Airflow's
+# DAG runs, task instances, earlier tries and audit log (one Airflow; every environment pulls the same stream).
+airflow_audit_source: "airflow_audit.audit_export"
