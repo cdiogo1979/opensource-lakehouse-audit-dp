@@ -65,11 +65,13 @@
 <!-- intent-lifecycle:start -->
 ```json
 {
+  "archive": "aidlc-docs/archive/20261126-polaris-catalog-audit",
   "current_stage": "DEPLOY - Deploy",
   "intent_id": "20261126-polaris-catalog-audit",
   "name": "Polaris Catalog Audit",
   "previous_intent": "aidlc-docs/archive/20261125-starrocks-query-audit",
-  "status": "VERIFICATION_COMPLETE"
+  "status": "CLOSED",
+  "summary": "aidlc-docs/archive/20261126-polaris-catalog-audit/intent-summary.md"
 }
 ```
 <!-- intent-lifecycle:end -->
