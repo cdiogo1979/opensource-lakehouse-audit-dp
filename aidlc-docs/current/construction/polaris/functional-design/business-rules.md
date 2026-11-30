@@ -54,7 +54,7 @@ Rules numbered `PR-n` (StarRocks source rules `BR-n` in `knowledge/starrocks/fun
   - `mv_polaris_table_read_day`: per `event_date`, `environment`, `data_product`, `catalog_name`, `namespace`, `table_name`, `principal`, `actor_type`, `engine`: scans, result data files, bytes scanned (sum of `total_file_size_bytes`), planning time;
   - `mv_polaris_table_write_day`: per `event_date`, `environment`, `data_product`, `catalog_name`, `namespace`, `table_name`, `principal`, `actor_type`, `operation`: commits, records added and removed, data files added and removed, bytes added and removed;
   - `mv_polaris_catalog_change`: `ddl` and `admin` events, one row per call: `event_date`, first `event_time`, `request_id`, `principal`, `actor_type`, `operation`, `operation_category`, `resource_type`, `catalog_name`, `namespace`, `object_name`, `data_product`, `environment`, `completed` (an `after` row exists);
-  - `mv_polaris_principal_day`: per `event_date`, `principal`, `actor_type`, `data_product`, `environment`, `operation_category`: calls (`after` rows), attempts (`before` rows), incomplete (attempts minus calls, at least 0).
+  - `mv_polaris_principal_day`: per `event_date`, `principal`, `actor_type`, `data_product`, `environment`, `operation_category`: calls (`after` rows), attempts (`before` rows), incomplete (attempts minus calls, at least 0). Found in uat (2026-11-30): some operations record only their `AFTER_` event (`LOAD_TABLE`: 2,265 `AFTER_`, no `BEFORE_`), so `incomplete` reflects only operations that record both phases (documented limit).
 - **PR-31** Analysts see only these views (product file, MV database `read`).
 
 ## Environments and retention

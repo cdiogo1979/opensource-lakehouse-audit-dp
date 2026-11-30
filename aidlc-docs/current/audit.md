@@ -147,3 +147,23 @@ The complete audit history through intent `20261125-starrocks-query-audit` is pr
 **Email**: cdiogo@gmail.com
 
 ---
+
+## Build and Test — PR to uat
+**Timestamp**: 2026-11-30T08:57:31Z
+**User Input**: "proceed"
+**AI Response**: "Pushed polaris-catalog-audit and opened PR #6 into uat; the paired platform PR is opensource-lakehouse-infra #2 (into main). Waiting for the user's merge to uat, then audit-uat-polaris_deploy and audit-uat-polaris_audit for the live checks."
+**Context**: CONSTRUCTION - Build and Test.
+**User**: cdiogo1979
+**Email**: cdiogo@gmail.com
+
+---
+
+## Build and Test — uat verified
+**Timestamp**: 2026-11-30T09:03:00Z
+**User Input**: "1 and 2 done"
+**AI Response**: "Both PRs merged (08:58Z). uat: polaris_deploy and polaris_audit succeeded; bronze and silver counts equal with distinct ids; silver content as designed; the four views needed audit-uat-deploy_materialized_views (silver absent at the run's view deploy) and then refreshed successfully. Finding: LOAD_TABLE records only AFTER events, documented. Build and Test summary written; lifecycle VERIFICATION_COMPLETE. Next: uat to main PR."
+**Context**: CONSTRUCTION - Build and Test complete.
+**User**: cdiogo1979
+**Email**: cdiogo@gmail.com
+
+---

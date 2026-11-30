@@ -3,7 +3,7 @@
 ## Project Information
 - Project Type: Brownfield
 - Start Date: 2026-11-26T09:30:20Z
-- Current Stage: CONSTRUCTION - Build and Test
+- Current Stage: DEPLOY - Deploy (uat → main PR)
 - Intent: Second source of the audit data product: Polaris catalog activity (catalog events, and the Iceberg scan and commit reports that Spark sends), so table reads and writes through Spark in Jupyter and Airflow become auditable next to the StarRocks source.
 - Intent ID: 20261126-polaris-catalog-audit
 - Previous Intent: aidlc-docs/archive/20261125-starrocks-query-audit (closed)
@@ -48,7 +48,7 @@
 - [x] NFR Design — SKIP
 - [ ] Infrastructure Design — SKIP (paired platform intent)
 - [x] Code Generation — 2026-11-30 (`construction/polaris/code/summary.md`)
-- [ ] Build and Test
+- [x] Build and Test — 2026-11-30 uat (`construction/build-and-test/build-and-test-summary.md`)
 
 ### DEPLOY PHASE
 - [ ] Deploy handoff
@@ -65,11 +65,11 @@
 <!-- intent-lifecycle:start -->
 ```json
 {
-  "current_stage": "CONSTRUCTION - Build and Test",
+  "current_stage": "DEPLOY - Deploy",
   "intent_id": "20261126-polaris-catalog-audit",
   "name": "Polaris Catalog Audit",
   "previous_intent": "aidlc-docs/archive/20261125-starrocks-query-audit",
-  "status": "ACTIVE"
+  "status": "VERIFICATION_COMPLETE"
 }
 ```
 <!-- intent-lifecycle:end -->
