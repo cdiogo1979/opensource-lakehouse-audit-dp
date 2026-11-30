@@ -1,28 +1,30 @@
 # Application Design — opensource-lakehouse-audit-dp (repository level)
 
-This repository is the **`audit` data product** of the `opensource-lakehouse-infra` platform: the lakehouse's audit and observability data, one subproject per audited source. It holds workflow declarations, Spark workloads (Jupytext notebooks), shared audit logic, StarRocks materialized views, non-secret configuration and tests; the platform builds and runs the DAGs. Subproject design: [`../starrocks/application-design.md`](../starrocks/application-design.md). It started as a copy of the `opensource-lakehouse-sample-dp` template (sample and tpch subprojects removed, 2026-11-25). History: the [StarRocks Query Audit intent archive](../../archive/20261125-starrocks-query-audit/intent-summary.md).
+This repository is the **`audit` data product** of the `opensource-lakehouse-infra` platform: the lakehouse's audit and observability data, one subproject per audited source. It holds workflow declarations, Spark workloads (Jupytext notebooks), shared audit logic, StarRocks materialized views, non-secret configuration and tests; the platform builds and runs the DAGs. Subproject designs: [`../starrocks/application-design.md`](../starrocks/application-design.md), [`../polaris/application-design.md`](../polaris/application-design.md). It started as a copy of the `opensource-lakehouse-sample-dp` template (sample and tpch subprojects removed, 2026-11-25). History: the [StarRocks Query Audit](../../archive/20261125-starrocks-query-audit/intent-summary.md) and [Polaris Catalog Audit](../../archive/20261126-polaris-catalog-audit/intent-summary.md) intent archives.
 
 ## Platform contract
 | This repository | The platform (`opensource-lakehouse-infra`) |
 |---|---|
 | `workflows/<project>/<name>.json` (workflow JSON v1) | The `lakehouse_dags` factory builds `<bundle>-<name>` DAGs; Git bundles `audit-main` (prod) and `audit-uat` (uat) from `data-products/audit.yaml` |
 | `notebooks/workload/<project>/<layer>/*.py` | One Spark container per DAG run, the bundle mounted read-only; `spark-submit` per task |
-| `notebooks/common/` helpers, including `audit_sql.py` | `lakehouse_spark.create_spark_session` (catalogs, token, redaction, checkpoint keys); `lakehouse_starrocks.connect()` (StarRocks over TLS: the writer's token in Airflow, the user's password in Jupyter) |
+| `notebooks/common/` helpers, including `audit_sql.py` and `polaris_audit.py` | `lakehouse_spark.create_spark_session` (catalogs, token, redaction, checkpoint keys); `lakehouse_starrocks.connect()` (StarRocks over TLS: the writer's token in Airflow, the user's password in Jupyter) |
 | `configs/<env>.yml` | The writer token per run; Polaris-vended storage credentials; checkpoint keys; the StarRocks CA and address |
 | `materialized_views/<project>/*.sql` | Deployed to UAT and prod as the writer at the start of each bundle run |
 | `dags/lakehouse.py` (fixed stub) | The CI validator `lakehouse-validate-workflows`, the shared Python 3.10 lock |
 | `requirements.txt` (no extras today) | Installed per Airflow run and with `lakehouse-install-requirements` in Jupyter |
 | reads `starrocks_audit_db__.starrocks_audit_tbl__` | AuditLoader capture into that 7-day staging table; `platform_sources.starrocks_audit` grants |
+| reads `polaris_audit.audit_export.{polaris_events, polaris_scan_reports, polaris_commit_reports}` (config `polaris_audit_source`) | Polaris persists catalog events and Iceberg scan and commit reports (30 days); read-only views over TLS through the StarRocks JDBC catalog `polaris_audit`; `platform_sources.polaris_audit` grants (`USAGE` and `SELECT` on `audit_export`) |
 
 ## Product
 - Namespaces `audit_lh`, `audit_lhuat`, `audit_lhdev`; buckets `bucket-audit`, `-uat`, `-dev`; MV databases named like the namespaces; writer `srv-audit-writer`; groups `role-audit-owner`, `-developer`, `-analyst`, `-writer`.
-- Access (`data-products/audit.yaml`): owners and developers read the namespaces (full SQL text); analysts have `none` on every namespace and read only the prod MV database (masked views); `platform_sources.starrocks_audit` read for owner, developer and writer.
+- Access (`data-products/audit.yaml`): owners and developers read the namespaces (full SQL text); analysts have `none` on every namespace and read only the prod MV database (masked views); `platform_sources.starrocks_audit` and `platform_sources.polaris_audit` read for owner, developer and writer.
 
 ## Subprojects and layers
-- Each subproject has the same folder name under `workflows/`, `notebooks/workload/`, `materialized_views/` and `aidlc-docs/knowledge/`: today `starrocks` (layers `bronze/`, `silver/`, `deploy/`, `ops/`).
+- Each subproject has the same folder name under `workflows/`, `notebooks/workload/`, `materialized_views/` and `aidlc-docs/knowledge/`: today `starrocks` (layers `bronze/`, `silver/`, `deploy/`, `ops/`) and `polaris` (`bronze/`, `silver/`, `deploy/`).
 - Notebook layer folders: `bronze/`, `silver/`, `gold/`, `ops/`, `deploy/`, `other/`, one level deep; a workflow's `entrypoint` is relative to `notebooks/workload/<project>/`.
 - DAG IDs don't include the subproject, so workflow names are unique across the repository.
-- Shared, source-independent logic lives in `notebooks/common/audit_sql.py` (pure Python), reusable by later sources (RustFS, Airflow, Polaris, lineage).
+- Shared, source-independent logic lives in `notebooks/common/audit_sql.py` (pure Python: actors, scope, JSON, chunks, dedup, plus StarRocks SQL logic); source-specific logic in its own module (`polaris_audit.py`), which imports `audit_sql` and never the reverse.
+- Notebooks with the same file name in several subprojects (`bronze_ingestion.py`) are loaded by tests by path under unique module names (`tests/polaris/conftest.py`).
 
 ## Naming conventions (AGENTS.md)
 Notebooks `<layer>_<action>.py`; bronze tables `<project>_<entity>_<source>_brz`; silver tables `<project>_<entity>`; table locations `<storage_path>/<catalog_name>/<database_name>/<table>`; workflows `<project>_<purpose>`; tasks `<target_table>_load`; checkpoints `<checkpoint_path>/<project>/<target_table>`; views `mv_<project>_<purpose>` or named for an aggregate's dimensions.
@@ -31,12 +33,13 @@ Notebooks `<layer>_<action>.py`; bronze tables `<project>_<entity>_<source>_brz`
 Title cell (purpose, inputs, effects); `## Initialization` (`# !lakehouse-install-requirements ~/work/opensource-lakehouse-audit-dp`, `# %run ../../../common/jupyter_environment_resolver.py`); `## Imports`; optional `## Task arguments` (`TASK_ARGS_DEFINITION`, `TASK_ARGS_VALUES`); the job's own sections; `## Execution` with only the `if __name__ == "__main__":` block, which stops Spark in `finally:`. A test checks the structure.
 
 ## Environments
-`prod` (bundle `audit-main`), `uat` (`audit-uat`), `dev` (Jupyter only). Configs need `storage_path`, `database_name`, `catalog_name`, `checkpoint_path: s3ckpt://<bucket>/checkpoints`, and `starrocks_audit_table`. There is one StarRocks instance, so every environment pulls the same real audit stream into its own namespace. No secrets or endpoints anywhere in the repository.
+`prod` (bundle `audit-main`), `uat` (`audit-uat`), `dev` (Jupyter only). Configs need `storage_path`, `database_name`, `catalog_name`, `checkpoint_path: s3ckpt://<bucket>/checkpoints`, `starrocks_audit_table` and `polaris_audit_source`. There is one StarRocks instance and one Polaris, so every environment pulls the same real audit streams into its own namespace. No secrets or endpoints anywhere in the repository.
 
 ## Security alerts
 Dependabot alerts cover `requirements.txt` and `requirements-dev.txt`; the shared environment and images are covered in the platform repository. Platform packages are never pinned or overridden here.
 
 ## Operational limits
-- A DAG run's tasks share one Spark container: `starrocks_audit` runs its two tasks one after the other.
+- A DAG run's tasks share one Spark container: `starrocks_audit` (minute 20) and `polaris_audit` (minute 50) each run their two tasks one after the other, at different minutes.
+- A first run after a new view file deploys no view whose silver table doesn't exist yet; the next run (or `<bundle>-deploy_materialized_views`) does.
 - A Jupyter server has 2 GiB: one notebook with a Spark session at a time.
 - The product writer can't drop tables or create namespaces.

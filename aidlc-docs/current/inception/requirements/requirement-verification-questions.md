@@ -1,66 +1,75 @@
-# Requirement Verification Questions — Polaris Catalog Audit
+# Requirement Verification Questions — Airflow Job Audit
 
-Intent `20261126-polaris-catalog-audit`. Context: probe P-1 in `aidlc-state.md`. Polaris 1.8.0 can persist catalog events and the Iceberg scan and commit reports into its own Postgres database (tables `events`, `scan_metrics_report`, `commit_metrics_report`, already present, unused). Product code can't reach that database today. Answer with a letter after `[Answer]:`; choose the last option (Other) and describe if none fits.
+Intent `20261130-airflow-job-audit`. Context: probe P-1 in `aidlc-state.md`. Answer with a letter after `[Answer]:`.
 
 ## Question 1
-Which Polaris data should the audit product capture?
-
-A) All three: catalog events (creates, renames, drops, loads, grants as Polaris records them), scan reports (who read which table, snapshot, filter, columns, files and bytes) and commit reports (who wrote, operation, files and records added or removed)
-
-B) Catalog events only
-
-C) Scan and commit reports only
-
+Which Airflow data should the audit product capture?
+A) DAG runs, task attempts (current and earlier tries) and Airflow's audit log (user, CLI and API actions)
+B) DAG runs and task attempts only
+C) A, plus the task log files (Spark output): large, and can contain data values
 D) Other (please describe after [Answer]: tag below)
 
 [Answer]: A
 
 ## Question 2
-How should the audit product read them? (Polaris's database is reachable from the StarRocks FE, not from Spark runs or Jupyter.)
-
-A) A StarRocks JDBC catalog over a read-only Postgres user that sees only the three tables, created by the platform; the bronze task reads it with the existing `lakehouse_starrocks.connect()`, and `platform_sources` gets a `polaris_audit` source for the grants (same pattern as the StarRocks source)
-
-B) A direct read-only Postgres connection from workload code: a new platform helper, the Polaris database exposed on the `data-access` network, its own credentials
-
-C) The platform copies the rows into a StarRocks internal staging table on a schedule; the bronze task reads that
-
-D) Other (please describe after [Answer]: tag below)
+Which DAGs?
+A) Every DAG of every product (platform-wide audit, like the StarRocks and Polaris sources)
+B) Only the audit product's own DAGs
+C) Other (please describe after [Answer]: tag below)
 
 [Answer]: A
 
 ## Question 3
-Polaris keeps these rows forever in its own database unless something removes them. What retention should the platform apply there?
+How should the audit product read Airflow's metadata (Airflow's database is on an internal network)?
+A) As for Polaris: the platform adds read-only views in Airflow's database, a TLS-only read-only login, a StarRocks JDBC catalog `airflow_audit`, and `platform_sources.airflow_audit` grants; the bronze task uses `lakehouse_starrocks.connect()`
+B) Airflow's REST API with a read-only Airflow account for the writer (new credentials in runs and Jupyter)
+C) Other (please describe after [Answer]: tag below)
 
-A) Delete rows older than 7 days on a platform schedule (as the StarRocks staging table); the audit product keeps everything in Iceberg
-
-B) 30 days
-
-C) No deletion in Polaris's database
-
-D) Other (please describe after [Answer]: tag below)
-
-[Answer]: B
+[Answer]: A
 
 ## Question 4
-What should this intent deliver in this repository?
-
-A) A `polaris` subproject: bronze pull, silver (events, scans, commits), and masked gold views (table reads per user and day through Spark, writes per table, catalog changes), plus a cross-engine view of table access from StarRocks and Spark together
-
-B) The same, without the cross-engine view (later intent)
-
-C) Bronze and silver only; gold later
-
+`dag_run.conf` (trigger-time task arguments) can hold values. How should it be handled?
+A) Full in silver (owners, developers); gold shows only the argument names
+B) Never stored
+C) Stored everywhere
 D) Other (please describe after [Answer]: tag below)
+
+[Answer]: A
+
+## Question 5
+Airflow keeps its metadata forever today. Should the platform add retention there?
+A) No change in this intent (the audit product keeps its own copy; Airflow cleanup is a separate decision)
+B) The platform runs `airflow db clean` for rows older than 90 days
+C) Other (please describe after [Answer]: tag below)
+
+[Answer]: A
+
+## Question 6
+What should gold offer?
+A) Runs per DAG and day (by state, run type, duration, delay from schedule), task failures and retries per task and day, manual actions per user (triggers, clears, pauses), and a failed-runs detail view
+B) Bronze and silver only for now
+C) Other (please describe after [Answer]: tag below)
+
+[Answer]: A
+
+## Question: Security Extensions
+A) Yes — enforce all SECURITY rules as blocking constraints
+B) No — skip all SECURITY rules
+X) Other
+
+[Answer]: A
+
+## Question: Resiliency Extensions
+A) Yes — apply the resiliency baseline
+B) No — skip the resiliency baseline (PoC)
+X) Other
 
 [Answer]: B
 
-## Question 5
-Scan reports can include a filter expression with literal values (for example `customer_id = 42`). How should it be handled?
+## Question: Property-Based Testing Extension
+A) Yes — all PBT rules
+B) Partial — pure functions and serialization round-trips
+C) No
+X) Other
 
-A) Like SQL text: full filter for owners and developers in silver; gold shows only the projected columns and a masked filter (literals as `?`)
-
-B) Never store the filter expression
-
-C) Store it everywhere
-
-D) Other (please describe after 
+[Answer]: B
