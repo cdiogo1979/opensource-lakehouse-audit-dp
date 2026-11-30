@@ -419,7 +419,7 @@ There is one Polaris, so every environment (prod, uat and dev) pulls the same re
 - **Shared logic**: `notebooks/common/polaris_audit.py` (pure Python, reusing `audit_sql`'s actors and scope; tested with examples and Hypothesis properties in `tests/polaris/`).
 - **First deployment**: after the platform intent, run `audit-uat-polaris_deploy` (then `audit-main-...`) to create bronze; `polaris_audit` then runs hourly and the views are deployed with the bundle. In dev (Jupyter): `deploy/deploy_bronze_tables.py`, `bronze/bronze_ingestion.py`, `silver/silver_processing.py`.
 - **Operations**: a failed source doesn't stop the others, but fails the task (it retries once); missed runs are caught up for gaps up to Polaris's 30 days (`lookback_minutes` up to 43200); to reprocess a source, delete only its checkpoint `<checkpoint_path>/polaris/<silver table>`.
-- **Limits**: Polaris doesn't record its `CHECK_EXISTS_TABLE` calls (platform filter) or a table-creating write's commit report; events still buffered when Polaris stops abruptly are lost; StarRocks scans name StarRocks' catalog identity, not the person who ran the query (that is in `starrocks`).
+- **Limits**: some Polaris operations record only their `AFTER_` event (for example `LOAD_TABLE`), so `incomplete` in `mv_polaris_principal_day` counts only failures of operations that record both phases; Polaris doesn't record its `CHECK_EXISTS_TABLE` calls (platform filter) or a table-creating write's commit report; events still buffered when Polaris stops abruptly are lost; StarRocks scans name StarRocks' catalog identity, not the person who ran the query (that is in `starrocks`).
 
 ## How-to
 
