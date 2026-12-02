@@ -75,3 +75,13 @@ The complete audit history through intent `20261130-airflow-job-audit` is preser
 **Email**: cdiogo@gmail.com
 
 ---
+
+## Build and Test: reset trigger instructions
+**Timestamp**: 2026-12-02T18:00:00Z
+**User Input**: "audit-uat-lineage_reset failed"
+**AI Response**: "The run's task_args held {"task_args": {...}} (the full configuration entered into the trigger form's task_args field, so wrapped twice); the platform refused it in create_cluster and nothing was deleted. The instructions in the four reset workflows, notebooks and README now give the form-field value and the raw-JSON form separately (PR into uat)."
+**Context**: CONSTRUCTION - Build and Test.
+**User**: cdiogo1979
+**Email**: cdiogo@gmail.com
+
+---

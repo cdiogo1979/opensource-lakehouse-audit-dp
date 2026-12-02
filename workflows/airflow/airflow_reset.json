@@ -1,7 +1,7 @@
 {
   "apiVersion": "lakehouse.local/workflow/v1",
   "name": "airflow_reset",
-  "description": "Manual and irreversible: empties every airflow audit table (bronze, silver) and deletes its checkpoints, so the next airflow_audit run reloads what the source still holds (Airflow keeps its rows, so nothing is lost). Runs only with the run configuration {\"task_args\": {\"airflow_reset_tables\": {\"confirm\": \"<environment>\"}}}.",
+  "description": "Manual and irreversible: empties every airflow audit table (bronze, silver) and deletes its checkpoints, so the next airflow_audit run reloads what the source still holds (Airflow keeps its rows, so nothing is lost). Runs only when the trigger form's task_args field is {\"airflow_reset_tables\": {\"confirm\": \"<environment>\"}}.",
   "schedule": null,
   "tags": [
     "airflow",
