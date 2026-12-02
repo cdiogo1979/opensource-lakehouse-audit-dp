@@ -561,3 +561,52 @@ def silver_rows(table: str, bronze_rows: Iterable[Mapping]) -> tuple:
             key = tuple(row[name] for name in keys)
             chosen[key] = combine(chosen[key], row) if key in chosen else row
     return list(chosen.values()), skipped
+
+
+# --- Gold: latest lineage per table and per column (LR-24 to LR-28) ----------------------
+
+TABLE_LATEST, COLUMN_LATEST = "lineage_table_latest", "lineage_column_latest"
+GOLD_TABLES = (TABLE_LATEST, COLUMN_LATEST)
+_GOLD_COPY = (("source_loaded_at", "TIMESTAMP"), ("loaded_at", "TIMESTAMP"))
+GOLD_COLUMNS = {
+    TABLE_LATEST: (
+        ("catalog", "STRING"),
+        ("namespace", "STRING"),
+        ("table_name", "STRING"),
+        ("product", "STRING"),
+        ("environment", "STRING"),
+        ("last_written_at", "TIMESTAMP"),
+        ("last_run_id", "STRING"),
+        ("last_job_name", "STRING"),
+        ("last_dag_id", "STRING"),
+        ("last_task_id", "STRING"),
+        ("last_state", "STRING"),
+        ("last_snapshot_id", "STRING"),
+        ("last_row_count", "BIGINT"),
+        ("last_file_count", "BIGINT"),
+        ("last_size_bytes", "BIGINT"),
+        ("columns", "STRING"),
+        ("writes", "BIGINT"),
+        ("first_written_at", "TIMESTAMP"),
+        ("input_table_count", "BIGINT"),
+        ("input_tables", "STRING"),
+        *_GOLD_COPY,
+    ),
+    COLUMN_LATEST: (
+        ("catalog", "STRING"),
+        ("namespace", "STRING"),
+        ("table_name", "STRING"),
+        ("column_name", "STRING"),
+        ("product", "STRING"),
+        ("environment", "STRING"),
+        ("table_last_written_at", "TIMESTAMP"),
+        ("input_column_count", "BIGINT"),
+        ("input_columns", "STRING"),
+        ("transformations", "STRING"),
+        ("lineage_run_id", "STRING"),
+        ("lineage_job_name", "STRING"),
+        ("lineage_seen_at", "TIMESTAMP"),
+        *_GOLD_COPY,
+    ),
+}
+GOLD_KEY_COLUMNS = {TABLE_LATEST: ("catalog", "namespace", "table_name"), COLUMN_LATEST: ("catalog", "namespace", "table_name", "column_name")}

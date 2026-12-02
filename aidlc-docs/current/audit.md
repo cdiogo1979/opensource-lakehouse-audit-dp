@@ -55,3 +55,23 @@ The complete audit history through intent `20261130-airflow-job-audit` is preser
 **Email**: cdiogo@gmail.com
 
 ---
+
+## Build and Test: change requests (copy task, fresh load, latest lineage)
+**Timestamp**: 2026-12-02T16:45:00Z
+**User Input**: "is it possible that the copy task in the table includes the full job name not just task name ?"
+**AI Response**: "Yes: recommended a platform variable LAKEHOUSE_JOB_NAME=<dag_id>.<task_id> per task and a shared copy_task() helper used by all four bronze notebooks."
+**Context**: CONSTRUCTION - Build and Test (before the uat merge).
+**User**: cdiogo1979
+**Email**: cdiogo@gmail.com
+
+---
+
+## Build and Test: change requests implemented
+**Timestamp**: 2026-12-02T17:40:00Z
+**User Input**: "go ahead with all four and the delete the existing data for a fresh load . furthermore can have  cosolidated gold tables, one per column and one per table with the "latest" lineage info?" / "the gold should be a table not an mv from starrocks , so it gets incrementaly updated" / "proceed"
+**AI Response**: "Requirements FR-5 (gold tables, incremental) and FR-6 (copy_task, reset) added; rules LR-24 to LR-28. Platform: LAKEHOUSE_JOB_NAME (PR #10). Audit: copy_task in four bronze notebooks; reset ops notebook and manual workflow per subproject (confirm=<environment>, DELETE + expire_snapshots + checkpoints); silver streams skip delete snapshots; gold_processing.py with lineage_table_latest and lineage_column_latest (latest-views SQL first validated in StarRocks, then replaced by tables as requested). 519 tests pass; real-Spark smoke run of gold, incremental reruns and reset with fresh reload identical. The deletion itself is run by the user through the reset workflows after the uat merge."
+**Context**: CONSTRUCTION - Build and Test.
+**User**: cdiogo1979
+**Email**: cdiogo@gmail.com
+
+---

@@ -21,12 +21,13 @@ def text(name):
     return (VIEWS / f"{name}.sql").read_text(encoding="utf-8")
 
 
-def test_the_hourly_load_runs_at_5_bronze_then_silver():
+def test_the_hourly_load_runs_at_5_bronze_then_silver_then_gold():
     spec = workflow("lineage_audit")
     assert spec["apiVersion"] == "lakehouse.local/workflow/v1" and spec["name"] == "lineage_audit" and spec["schedule"] == "5 * * * *"
-    bronze_task, silver_task = spec["tasks"]
+    bronze_task, silver_task, gold_task = spec["tasks"]
     assert (bronze_task["name"], bronze_task["entrypoint"]) == ("lineage_audit_brz_load", "bronze/bronze_ingestion.py")
     assert (silver_task["name"], silver_task["entrypoint"], silver_task["runs_after"]) == ("lineage_load", "silver/silver_processing.py", ["lineage_audit_brz_load"])
+    assert (gold_task["name"], gold_task["entrypoint"], gold_task["runs_after"]) == ("lineage_latest_load", "gold/gold_processing.py", ["lineage_load"])
     for task in spec["tasks"]:
         assert (REPOSITORY_ROOT / "notebooks/workload/lineage" / task["entrypoint"]).is_file()
         assert "args" not in task and task["retries"] == 1
