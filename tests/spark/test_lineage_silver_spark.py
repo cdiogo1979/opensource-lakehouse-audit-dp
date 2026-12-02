@@ -20,7 +20,7 @@ def bronze(event, **extra):
 def silver(spark, table, rows):
     spark.udf.register(la.REDACT_UDF, la.redact_sql, "string")
     spark.createDataFrame(rows, BRONZE_COLUMNS).createOrReplaceTempView("lineage_batch")
-    spark.sql(la.events_sql("lineage_batch")).createOrReplaceTempView("lineage_events")
+    spark.sql(la.events_sql("lineage_batch", la.SILVER_SCHEMA[table])).createOrReplaceTempView("lineage_events")
     return [row.asDict() for row in spark.sql(la.SILVER_SQL[table]("lineage_events")).collect()]
 
 
