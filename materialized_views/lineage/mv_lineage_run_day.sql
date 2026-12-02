@@ -1,7 +1,7 @@
 CREATE MATERIALIZED VIEW ${mv_database}.mv_lineage_run_day
 COMMENT 'Spark application runs per day, data product, environment, Airflow DAG (null for Jupyter) and Spark app name: runs, completed, failed and unfinished runs, and average and longest duration in seconds.'
 PARTITION BY event_date
-REFRESH ASYNC START('2026-12-03 00:15:00') EVERY (INTERVAL 1 HOUR)
+REFRESH ASYNC START('2026-12-02 00:15:00') EVERY (INTERVAL 1 HOUR)
 AS
 SELECT
     event_date,

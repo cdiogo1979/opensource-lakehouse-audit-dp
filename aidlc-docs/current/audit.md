@@ -105,3 +105,13 @@ The complete audit history through intent `20261130-airflow-job-audit` is preser
 **Email**: cdiogo@gmail.com
 
 ---
+
+## Production: lineage views not refreshing
+**Timestamp**: 2026-12-02T19:15:00Z
+**User Input**: "tcph seems lienage seems to be fine in uat but not in main , is there a pr missing??"
+**AI Response**: "No PR missing: production TPC-H events carry bronze column lineage, and audit-main-lineage_audit loaded them (bronze, silver, gold succeeded since 18:45). The three mv_lineage_* views had REFRESH ASYNC START('2026-12-03 00:15:00'), a future start, so StarRocks filled them only at creation (prod last refresh 17:35/18:50, uat 12:20). Start set to 2026-12-02 00:15:00; a test now refuses any view whose refresh starts in the future. The changed files make the platform rebuild the views on the next deploy."
+**Context**: DEPLOY - production verification.
+**User**: cdiogo1979
+**Email**: cdiogo@gmail.com
+
+---
