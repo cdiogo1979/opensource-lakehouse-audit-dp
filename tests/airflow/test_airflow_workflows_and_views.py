@@ -40,7 +40,7 @@ def test_the_deploy_is_manual():
 
 def test_the_load_doesnt_share_a_minute_with_the_other_loads():
     minutes = {json.loads(path.read_text())["schedule"].split()[0] for path in (REPOSITORY_ROOT / "workflows").glob("*/*_audit.json")}
-    assert len(minutes) == 3 and workflow("airflow_audit")["schedule"].split()[0] == "35"
+    assert len(minutes) == 4 and workflow("airflow_audit")["schedule"].split()[0] == "35"
 
 
 def test_every_environment_names_the_source():

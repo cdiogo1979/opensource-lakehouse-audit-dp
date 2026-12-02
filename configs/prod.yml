@@ -14,3 +14,6 @@ polaris_audit_source: "polaris_audit.audit_export"
 # Airflow audit: the StarRocks catalog and database of the platform's read-only views over Airflow's
 # DAG runs, task instances, earlier tries and audit log (one Airflow; every environment pulls the same stream).
 airflow_audit_source: "airflow_audit.audit_export"
+# Spark lineage: the platform's bucket of OpenLineage event files from every product's Spark sessions
+# (one platform; every environment pulls the same events). Read with the key the platform mounts.
+lineage_source: "s3a://lakehouse-lineage/"

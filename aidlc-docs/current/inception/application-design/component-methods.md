@@ -1,16 +1,21 @@
-# Component Methods — Airflow Job Audit
+# Component Methods — Spark Lineage Audit
 
-## C1 `airflow_audit.py`
-| Signature | Purpose |
-|---|---|
-| `SOURCES` (`dag_run`, `task_instance`, `task_history`, `audit_log`), `bronze_columns(source)`, `SILVER_COLUMNS`, `SILVER_KEY_COLUMNS` | Contracts |
-| `source_view(config, source)` | `<airflow_audit_source>.<view>`, validated |
-| `source_to_bronze(row, source, copied_at, loader) -> tuple | None` | View row → bronze (id, event time, canonical JSON, copy metadata) |
-| `parse_dag_id(dag_id) -> DagScope` | `<product>-main|uat-<workflow>` → product, environment (`prod`/`uat`), workflow; platform DAGs → none |
-| `run_actor(run_type, triggered_by, user) -> str` | Actor type of a run's trigger (scheduler, person, product writer, platform service) |
-| `conf_argument_names(conf) -> list[str]` | Names of the trigger-time arguments |
-| `enrich_dag_run`, `enrich_task_attempt`, `enrich_audit_log` | Bronze → silver rows (never raise on content) |
-| `newer(incoming, existing) -> bool` | Latest-version rule (by `updated_at`) |
+Detailed rules follow in Functional Design.
 
-## C2–C4
-As the `polaris` notebooks (`ensure_bronze_table`, `bronze_watermark`, `pull_query`, `fetch_rows`, `ingest_source`, `process`; `create_table_sql`, `merge_sql`, `merge_chunk`, `run_stream`, `process_source`), with `merge_sql` producing an upsert (`WHEN MATCHED AND s.updated_at > t.updated_at THEN UPDATE SET … WHEN NOT MATCHED THEN INSERT`) for runs and attempts.
+## L1 `lineage_audit`
+- `parse_object_key(key) -> dict | None`: product, environment, day, root run ID from `<product>/<env>/<yyyy-mm-dd>/<uuid>/<epoch-ms>.json`.
+- `parse_event(text) -> dict`: the event as a dict, or a parse error.
+- `run_row(event, bronze_row) -> dict`: one `lineage_run` row (level, parent, root DAG and task, application, times, state rank).
+- `dataset_rows(event, bronze_row) -> list[dict]`: inputs and outputs, resolved names, snapshot, statistics, `self_reference`.
+- `column_rows(event, bronze_row) -> list[dict]`: one row per output field and input field with transformations.
+- `resolve_dataset(dataset) -> (catalog, namespace, table)`: from the `catalog` and `symlinks` facets, else the storage path.
+- `root_task(name) -> (dag_id, task_id)`: from `<dag_id>.<task_id>`.
+- `merge_runs(rows) -> list[dict]`: field-wise reduction per run ID within a chunk (same rules as the MERGE).
+
+## L3 bronze
+- `bronze_frame(spark, source_path)`: the stream with key and event fields as columns.
+- `process(spark, config)`.
+
+## L4 silver
+- `merge_sql(target, view, table)`: per-table MERGE (field-wise upsert for runs, coalescing upsert for datasets, insert-only for columns).
+- `process(spark, config)`: three streams; one failing doesn't stop the others; the run fails at the end.

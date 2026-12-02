@@ -1,27 +1,43 @@
-# Application Design Plan — Airflow Job Audit
+# Application Design Plan — Spark Lineage Audit
 
-Inputs: requirements (approved), execution plan, `knowledge/polaris/` (pattern). Facts: `dag_run` key `id` (int); `task_instance` key `id` (uuid), natural key `(dag_id, task_id, run_id, map_index)` with `try_number`; `task_instance_history` one row per earlier try, unique `(dag_id, task_id, run_id, map_index, try_number)`; `log` key `id`; all but `log` carry `updated_at`.
+Answered with the recommended options under the user's standing instruction ("consider recommended actions approved and proceed").
 
-## Plan
-- [x] Answer the questions
-- [x] Generate components, component-methods, services, component-dependency, application-design (Security compliance)
+- [x] Components, methods, services, dependencies
+- [x] Decisions AD-1 to AD-8
+- [x] Security compliance
 
-## Question 1 — Silver merge for runs and attempts (they change after the first pull)
-A) MERGE on the key: insert when absent, update when the incoming `updated_at` is newer (latest version only); the audit log stays insert-only
-B) Keep every version (insert-only history) and let gold pick the latest per key
+## Question 1
+How does bronze read the event files?
+
+A) A Spark file stream (`text`, `wholetext`) on the bucket, with the key fields parsed by Spark SQL functions and appended to bronze without collecting to the driver (Recommended)
+B) A driver-side listing and download through an S3 client
+X) Other (please describe after [Answer]: tag below)
+
 [Answer]: A
 
-## Question 2 — Task attempts
-A) One silver table `airflow_task_attempt`, key `(dag_id, run_id, task_id, map_index, try_number)`, fed by the current task instances and their history (an attempt moves from current to history when retried; same key, so the latest version wins)
-B) Two silver tables (current, history)
+## Question 2
+How does silver keep a run whose events arrive in parts (START, RUNNING, COMPLETE)?
+
+A) Field-wise merge on the run ID: earliest start, latest end, the state of the most advanced event (terminal over running, then newest), other fields kept once known (Recommended)
+B) Keep only the latest event per run
+X) Other (please describe after [Answer]: tag below)
+
 [Answer]: A
 
-## Question 3 — Schedule
-A) `airflow_audit` at minute 35 (apart from `starrocks_audit` at 20 and `polaris_audit` at 50), views refreshing at minute 45; manual `airflow_deploy`
-B) Other minute (describe)
+## Question 3
+How are the three silver tables fed?
+
+A) Three `availableNow` streams on the one bronze table, one checkpoint per silver table (Recommended)
+B) One stream writing all three tables in each micro-batch
+X) Other (please describe after [Answer]: tag below)
+
 [Answer]: A
 
-## Question 4 — Shared logic
-A) New `notebooks/common/airflow_audit.py` (contracts, mapping, DAG-id parsing, actors), reusing `audit_sql` and the generic parts of `polaris_audit` unchanged (it imports, never the reverse)
-B) Generalize a shared `audit_common.py` first (touches both existing sources)
+## Question 4
+Schedule?
+
+A) `lineage_audit` at minute 5 (the other sources run at 20, 35 and 50), views refreshed at minute 15 (Recommended)
+B) Every 15 minutes
+X) Other (please describe after [Answer]: tag below)
+
 [Answer]: A
