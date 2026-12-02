@@ -11,3 +11,6 @@
 - [x] 9. Real-Spark smoke run of the three notebooks on 701 real event files (runtime image, local Iceberg catalog)
 - [x] 10. `README.md` (layout, `lineage` subproject), `AGENTS.md` (subproject list, test loader)
 - [x] 11. Code summary
+- [x] 12. FR-5 gold tables `lineage_table_latest`, `lineage_column_latest` (`gold/gold_processing.py`, task `lineage_latest_load`)
+- [x] 13. FR-6 `copy_task` in all four bronze notebooks (platform `LAKEHOUSE_JOB_NAME`); reset ops notebook and workflow per subproject; silver streams skip delete snapshots
+- [x] 14. Tests, smoke run, README, AGENTS.md, code summary

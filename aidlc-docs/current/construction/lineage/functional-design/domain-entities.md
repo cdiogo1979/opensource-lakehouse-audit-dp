@@ -12,7 +12,11 @@
 ## Silver `lineage_column` (insert-only, partition `event_date`)
 `run_id`, `output_namespace`, `output_name`, `output_field`, `input_namespace`, `input_name`, `input_field`, `transformation_type`, `transformation_subtype`, `event_date`, `product`, `environment`, `job_name`, `output_catalog`, `output_table_namespace`, `output_table`, `input_catalog`, `input_table_namespace`, `input_table`, `transformation_description`, `masking` BOOLEAN, `self_reference` BOOLEAN, `first_copied_at`, `loaded_at`, `copy_task`.
 
-## Gold (StarRocks, partitioned by `event_date`, refreshed at minute 15)
+## Gold tables (Iceberg, not partitioned, LR-24 to LR-26)
+- `lineage_table_latest` (key `catalog, namespace, table_name`): `product`, `environment`, `last_written_at`, `last_run_id`, `last_job_name`, `last_dag_id`, `last_task_id`, `last_state`, `last_snapshot_id`, `last_row_count`, `last_file_count`, `last_size_bytes`, `columns`, `writes`, `first_written_at`, `input_table_count`, `input_tables`, `source_loaded_at`, `loaded_at`.
+- `lineage_column_latest` (key `catalog, namespace, table_name, column_name`): `product`, `environment`, `table_last_written_at`, `input_column_count`, `input_columns`, `transformations`, `lineage_run_id`, `lineage_job_name`, `lineage_seen_at`, `source_loaded_at`, `loaded_at`.
+
+## Gold views (StarRocks, partitioned by `event_date`, refreshed at minute 15)
 - `mv_lineage_table_edge_day`: `event_date`, `product`, `environment`, input `catalog`/`namespace`/`table`, output `catalog`/`namespace`/`table`, `runs`, `jobs`, `last_seen`.
 - `mv_lineage_column_edge_day`: `event_date`, `product`, `environment`, input table and field, output table and field, `transformation_type`, `transformation_subtype`, `runs`, `last_seen`.
 - `mv_lineage_run_day`: `event_date`, `product`, `environment`, `root_dag_id`, `app_name`, `runs`, `completed`, `failed`, `unfinished`, `avg_duration_seconds`, `max_duration_seconds` (application runs).

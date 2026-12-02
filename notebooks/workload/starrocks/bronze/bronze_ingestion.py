@@ -14,7 +14,7 @@
 # plugin wrote late); the first run takes everything the staging table holds. Rows are
 # read in chunks of 20000 and appended as `query_id`, `event_time` (UTC), `payload`
 # (the staging row as canonical JSON, credentials in the statement redacted to
-# `'***'`), `copied_at` and `copy_task = 'bronze_ingestion'`. The lookback re-reads a
+# `'***'`), `copied_at` and `copy_task` (the Airflow task `<dag_id>.<task_id>`, or `jupyter.bronze_ingestion`). The lookback re-reads a
 # few rows each run; silver drops them by event key. A missed run is caught up by the
 # next one, for gaps up to the staging table's 7 days. Logs one JSON record at the
 # start and a summary at the end.
@@ -58,6 +58,7 @@ import re
 import sys
 from datetime import datetime, timedelta, timezone
 
+from notebooks.common.job_runtime import copy_task
 from notebooks.common.audit_sql import BRONZE_COLUMNS, STAGING_TABLE, chunked, ddl_columns, staging_to_bronze, utc_naive
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s - %(message)s")
@@ -184,8 +185,9 @@ def ingest(spark, config, connection, lookback_minutes: int, now: datetime, size
     since = None if watermark is None else watermark - timedelta(minutes=lookback_minutes)
     sql, parameters = pull_query(staging_table(config), since)
     counts = {"rows": 0, "chunks": 0, "first_event": None, "last_event": None}
+    task = copy_task(LOADER)
     for chunk in chunked(fetch_rows(connection, sql, parameters, size), size):
-        rows = [staging_to_bronze(row, now, LOADER) for row in chunk]
+        rows = [staging_to_bronze(row, now, task) for row in chunk]
         append_rows(spark, config, rows)
         counts["rows"] += len(rows)
         counts["chunks"] += 1

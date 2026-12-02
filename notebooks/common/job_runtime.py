@@ -6,6 +6,7 @@ owns its configuration: every key of ``configs/<env>.yml`` reaches the job.
 """
 
 import os
+import re
 import sys
 from typing import Any
 
@@ -13,6 +14,26 @@ from .cli import parse_args
 from .config_loader import SUPPORTED_ENVIRONMENTS, EnvironmentConfig, load_environment_config
 
 JUPYTER_DEFAULT_ENVIRONMENT = "dev"
+_JOB_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,249}")
+
+
+def copy_task(notebook: str, environ: Any = None) -> str:
+    """The name a job records as ``copy_task``: the Airflow task, or the notebook in Jupyter.
+
+    In Airflow the platform sets ``LAKEHOUSE_JOB_NAME`` to ``<dag_id>.<task_id>`` for each task
+    (for example ``audit-uat-lineage_audit.lineage_audit_brz_load``); in Jupyter it is
+    ``jupyter.<notebook>``; elsewhere, or with an unexpected value, the notebook name.
+
+    Args:
+        notebook: The notebook's name, for example ``bronze_ingestion``.
+        environ: Optional mapping instead of ``os.environ``.
+    """
+    value = (os.environ if environ is None else environ).get("LAKEHOUSE_JOB_NAME")
+    if isinstance(value, str) and _JOB_NAME.fullmatch(value):
+        return value
+    if "ipykernel" in sys.modules:
+        return f"jupyter.{notebook}"
+    return notebook
 
 
 def jupyter_environment(environ: Any = None) -> str:

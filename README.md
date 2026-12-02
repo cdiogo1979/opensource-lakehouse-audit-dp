@@ -83,6 +83,7 @@ workflows/                 One JSON file per Airflow DAG (see the reference belo
   lineage/                   subproject "lineage" (Spark lineage; see Subprojects)
     lineage_audit.json         hourly (minute 5): new OpenLineage event files into bronze, then runs, datasets and column lineage into silver
     lineage_deploy.json        manual: creates the bronze table
+  <project>/<project>_reset.json  manual, irreversible: empties a subproject's tables and checkpoints for a fresh load
 dags/
   lakehouse.py             The platform stub: the only file allowed in dags/
 notebooks/
@@ -96,6 +97,7 @@ notebooks/
     polaris_audit.py         the Polaris source's contracts, row mapping, operation categories, filter masking
     airflow_audit.py         the Airflow source's contracts, row mapping, DAG scope, actors, redaction, latest version
     lineage_audit.py         the Spark lineage source's contracts, object keys, event parsing, dataset resolution, run reduction
+    reset_tables.py          empties a subproject's tables and checkpoints for a fresh load
   workload/                Spark jobs (Jupytext py:percent files, also notebooks), per subproject
     starrocks/               the entry points of workflows/starrocks/, in layer folders
       bronze/bronze_ingestion.py            pulls new StarRocks audit rows into bronze (watermark minus a lookback)
@@ -114,6 +116,8 @@ notebooks/
       bronze/bronze_ingestion.py            streams new event files from the lineage bucket into bronze
       deploy/deploy_bronze_tables.py        creates or checks the bronze table
       silver/silver_processing.py           streams bronze into the three silver tables: runs and datasets merged, columns insert-only
+      gold/gold_processing.py               keeps the latest lineage per table and per column (incremental)
+    <project>/ops/ops_reset_tables.py       every subproject: empties its tables and checkpoints (workflow <project>_reset)
 materialized_views/        StarRocks materialized views, deployed by the platform to UAT and prod, per subproject
   starrocks/                 mv_starrocks_user_day, _product_day, _table_day, _slow_failed, _login_day
   polaris/                   mv_polaris_table_read_day, _table_write_day, _catalog_change, _principal_day
@@ -479,6 +483,7 @@ The tables and columns every Spark session reads and writes (Airflow runs and Ju
 Spark sessions (every product) --OpenLineage, by the platform--> RustFS bucket lakehouse-lineage (30 days)
   --lineage_audit at :05, task 1: bronze_ingestion.py (file stream, new files only)--> lineage_openlineage_event_s3_brz
   --task 2: silver_processing.py (three streams)--> lineage_run, lineage_dataset (merged), lineage_column (insert-only)
+  --task 3: gold_processing.py (changed tables only)--> lineage_table_latest, lineage_column_latest
   --views refresh at :15--> mv_lineage_* (names, counts and states only)
 ```
 
@@ -490,6 +495,8 @@ There is one platform bucket, so every environment (prod, uat and dev) reads the
 | silver | `lineage_run` | One row per OpenLineage run: the application run of a Spark session (`run_level = 'application'`) or one action in it (`action`: a write or SQL statement). Job, parent run, root Airflow DAG and task (`root_dag_id`, `root_task_id`; null for Jupyter), `application_id` and `app_name`, the SQL text with credentials as `'***'`, final `state`, `started_at`, `ended_at`, `duration_seconds`. |
 | silver | `lineage_dataset` | One row per run, direction (`input`, `output`) and dataset: `catalog`, `namespace`, `table_name`, the Iceberg `snapshot_id`, `row_count`, `file_count`, `size_bytes`, `field_names`, and `self_reference` (below). |
 | silver | `lineage_column` | One row per run, output column, input column and transformation (`DIRECT`/`INDIRECT` with subtypes such as `IDENTITY`, `AGGREGATION`, `FILTER`), with the resolved tables and `self_reference`. |
+| gold | `lineage_table_latest` (Iceberg table) | One row per table Spark wrote data to: its latest write (time, product and environment of the writing session, run, job, Airflow DAG and task, state, snapshot, rows, files, bytes, columns), the input tables of that write, the number of writes and the first write. |
+| gold | `lineage_column_latest` (Iceberg table) | One row per column of each such table (its columns at the latest write): the input columns and transformations of the latest run that reported lineage for it, with that run and job. |
 | gold | `mv_lineage_table_edge_day` | Input table → output table edges per day, product and environment, with runs, jobs and last seen. |
 | gold | `mv_lineage_column_edge_day` | Input column → output column edges per day with transformation type and subtype and runs. |
 | gold | `mv_lineage_run_day` | Spark application runs per day, product, environment, Airflow DAG and app name: completed, failed and unfinished runs, average and longest duration. |
@@ -498,6 +505,7 @@ There is one platform bucket, so every environment (prod, uat and dev) reads the
 - **Source**: the product file's `platform_sources.spark_lineage: read` makes the platform mount a read-only key for the bucket in this product's Airflow runs and its owners' and developers' Jupyter servers; the platform's Spark session sets it for that bucket only (config `lineage_source`).
 - **Joins**: `lineage_run.application_id` is the `app-id` of the Polaris scan and commit reports (`polaris`); `root_dag_id`, `root_task_id` match `airflow_task_attempt` (`airflow`); `lineage_dataset.snapshot_id` matches Polaris commit reports.
 - **Merges**: a run's events arrive in parts (START, RUNNING, COMPLETE): silver keeps the earliest start, the latest end, the most advanced state and every value once known; datasets keep newer values without blanking known ones; `event_date` (the partition: the day in the object key) is set once. Replays and reordered events give the same rows.
+- **Latest lineage (gold tables)**: a write is an output with the row count Spark reports for data writes (a stream reading a table and `create_table` report none). Each run of `gold_processing.py` recomputes only the tables whose silver rows were merged since its watermark (`source_loaded_at`, per gold table) and merges them; columns a table no longer has are deleted. The gold tables are in the namespace, so analysts (MV database only) don't see them.
 - **Shared logic**: `notebooks/common/lineage_audit.py` (pure Python, reusing `audit_sql`'s credential redaction; tested with examples and Hypothesis properties in `tests/lineage/`).
 - **First deployment**: after the platform intent, run `audit-uat-lineage_deploy` (then `audit-main-...`) to create bronze; `lineage_audit` then runs hourly and the views are deployed with the bundle. In dev (Jupyter): `deploy/deploy_bronze_tables.py`, `bronze/bronze_ingestion.py`, `silver/silver_processing.py`.
 - **Operations**: a failed silver table doesn't stop the others, but fails the task (it retries once); missed runs are caught up for gaps up to the bucket's 30 days (the file stream accepts files up to 31 days old); to reprocess a silver table, delete only its checkpoint `<checkpoint_path>/lineage/<silver table>`; to re-read the bucket, delete `<checkpoint_path>/lineage/lineage_openlineage_event_s3_brz` (bronze then holds the files twice, which silver absorbs).
@@ -505,6 +513,15 @@ There is one platform bucket, so every environment (prod, uat and dev) reads the
   - **Sources Spark doesn't report**: a DataFrame made from collected rows (`createDataFrame`: rows from an API, a JDBC read collected first, pandas) has no input, and a `foreachBatch` `MERGE` reports only its target table as input. Such a target is marked `self_reference` and left out of the gold edges. Today every TPC-H and audit silver job uses this pattern, so the gold edges stay empty until jobs read their sources as tables; Polaris scan reports still show the tables a run read.
   - A dataset value that only an older event carries can depend on arrival order (the final event normally carries them all).
   - The file stream lists the whole bucket each run (about 30 days of files).
+
+### Fresh load of a subproject (`<project>_reset`)
+
+Every subproject has a manual, irreversible workflow `<project>_reset` (`ops/ops_reset_tables.py`, logic in `notebooks/common/reset_tables.py`). It empties every bronze, silver and gold table of the subproject (`DELETE FROM`, then `expire_snapshots` so no stream can read the old files again) and deletes its checkpoints `<checkpoint_path>/<project>`; the next `<project>_audit` run then loads everything the source still holds. The tables, their schemas and the StarRocks views stay (the writer can't drop tables, and a dropped table would leave its views inactive); the views show the reloaded rows after their next refresh. The silver streams read bronze with `streaming-skip-delete-snapshots`, so the reset's delete is skipped.
+
+- **Run it** between two loads: trigger `audit-uat-<project>_reset` (or `audit-main-...`) with the run configuration `{"task_args": {"<project>_reset_tables": {"confirm": "uat"}}}` (`prod` for `audit-main`); any other value is refused before anything is deleted.
+- **What is reloaded**: `starrocks` only the AuditLoader's 7 days, `polaris` and `lineage` 30 days, `airflow` everything (Airflow keeps its rows). Older rows are gone for good.
+
+**`copy_task`**: every bronze row records the task that copied it: in Airflow `<dag_id>.<task_id>` (for example `audit-uat-lineage_audit.lineage_audit_brz_load`, from the platform's `LAKEHOUSE_JOB_NAME`), in Jupyter `jupyter.<notebook>`; rows loaded before 2026-12-02 say `bronze_ingestion`.
 
 ## How-to
 

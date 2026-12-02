@@ -28,3 +28,10 @@
 
 ## Finding for gold
 Every current Spark job either builds DataFrames from collected rows (bronze) or merges a stream micro-batch (`foreachBatch` silver), so all inputs are `self_reference` and the gold edge views will be empty until jobs read their sources as tables. Runs, datasets (outputs with snapshots and counts) and `mv_lineage_run_day` are populated.
+
+## Changes during Build and Test (FR-5, FR-6)
+- **Gold tables**: `notebooks/workload/lineage/gold/gold_processing.py` (task `lineage_latest_load`, third in `lineage_audit`) keeps `lineage_table_latest` and `lineage_column_latest`, incrementally (LR-24 to LR-26). StarRocks views for the latest lineage were tried and dropped at the user's request (tables, incremental).
+- **`copy_task`**: `notebooks/common/job_runtime.copy_task` in all four bronze notebooks; platform side: the DAG factory's `LAKEHOUSE_JOB_NAME` (platform PR #10, commit f1d16a3).
+- **Reset**: `notebooks/common/reset_tables.py`, `notebooks/workload/<project>/ops/ops_reset_tables.py` and `workflows/<project>/<project>_reset.json` for all four subprojects; `streaming-skip-delete-snapshots` on all four silver streams.
+- **Tests**: `tests/lineage/test_lineage_gold.py`, `tests/workload_foundation/test_reset_and_copy_task.py`; `tests/starrocks/test_silver_processing.py` (stream option). 519 passed (Python 3.14 and 3.10); code quality passes; validator: 12 workflows, 16 views.
+- **Real-Spark smoke run** (701 files): gold 64 tables and 860 columns; a second run changes nothing; after a full silver re-merge the recompute is identical; the reset refuses another environment, empties all six tables (one snapshot left), and the fresh reload gives identical tables. Two fixes from it: `LATERAL VIEW` placement (Spark requires it after the joins) and writes defined by row count (stream reads appeared as writes of bronze tables).

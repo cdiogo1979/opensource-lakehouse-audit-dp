@@ -173,6 +173,8 @@ def test_process_streams_with_the_checkpoint_and_logs_counts():
     record = silver.process(session, CONFIG)
     assert stream.options == {
         "format": "iceberg",
+        # A reset deletes bronze; the stream skips that delete snapshot (ops/ops_reset_tables.py).
+        "streaming-skip-delete-snapshots": "true",
         "source": "lakehouse.audit_lh.starrocks_audit_event_fe_brz",
         "checkpointLocation": "s3ckpt://bucket-audit/checkpoints/starrocks/starrocks_audit_event",
         "trigger": {"availableNow": True},

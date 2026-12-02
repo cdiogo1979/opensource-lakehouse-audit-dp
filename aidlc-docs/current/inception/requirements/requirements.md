@@ -33,6 +33,17 @@ Platform findings that shape this intent: collected-row sources (`createDataFram
 
 The views are designed for the semantic model and the AI agent to use later.
 
+## FR-5 Latest lineage, gold tables (added 2026-12-02 during Build and Test)
+User: "can have consolidated gold tables, one per column and one per table with the "latest" lineage info" / "the gold should be a table not an mv from starrocks , so it gets incrementaly updated".
+1. **`lineage_table_latest`** (Iceberg): one row per table Spark wrote data to, with its latest write and that write's input tables.
+2. **`lineage_column_latest`** (Iceberg): one row per column of each such table, with the input columns and transformations of the latest run that reported lineage for it.
+3. **Incremental**: a run recomputes only the tables whose silver rows changed since the gold table's watermark, and merges them.
+
+## FR-6 Copy task and fresh load (added 2026-12-02, all four subprojects)
+User: "go ahead with all four and the delete the existing data for a fresh load".
+1. **`copy_task`**: every bronze row records the Airflow task `<dag_id>.<task_id>` (from the platform's `LAKEHOUSE_JOB_NAME`, platform PR #10), or `jupyter.<notebook>`.
+2. **Reset**: a manual, irreversible workflow `<project>_reset` per subproject empties its tables and checkpoints, confirmed by the task argument `confirm=<environment>`; the next load reloads what each source still holds (StarRocks 7 days, Polaris and lineage 30 days, Airflow everything). Run by the user in uat, then prod.
+
 ## FR-4 Access
 As the product today: owners and developers read the namespace; analysts read only the prod MV database views.
 

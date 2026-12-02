@@ -20,7 +20,7 @@
 # - `object_key` and, from it, `product`, `environment`, `object_date` and `root_run_id`;
 # - `event_time`, `event_type`, `run_id`, `job_namespace`, `job_name` from the event;
 # - `payload` (the event JSON), `parse_error` (`invalid_key` or `invalid_event`; such files
-#   are kept, never dropped), `file_modified_at`, `copied_at`, `copy_task = 'bronze_ingestion'`.
+#   are kept, never dropped), `file_modified_at`, `copied_at`, `copy_task` (the Airflow task `<dag_id>.<task_id>`, or `jupyter.bronze_ingestion`).
 #
 # Every environment of this product reads the same bucket (one platform), into its own
 # namespace. Logs one JSON record with the files appended.
@@ -54,6 +54,7 @@
 import json
 import logging
 
+from notebooks.common.job_runtime import copy_task
 from notebooks.common.lineage_audit import BRONZE_COLUMNS, BRONZE_TABLE, KEY_PATTERN, MAX_FILE_AGE, bucket_prefix, source_path
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s - %(message)s")
@@ -141,7 +142,7 @@ def column_expressions(config) -> list:
         ),
         "file_modified_at": "file_modified_at",
         "copied_at": "current_timestamp()",
-        "copy_task": sql_text(LOADER),
+        "copy_task": sql_text(copy_task(LOADER)),
     }
     casts = {"object_date": "DATE"}
     return [f"CAST({expressions[name]} AS {casts.get(name, kind)}) AS `{name}`" for name, kind in BRONZE_COLUMNS]

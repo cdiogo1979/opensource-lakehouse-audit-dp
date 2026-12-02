@@ -244,7 +244,7 @@ def run_stream(spark, config, table: str, checkpoint: str) -> dict:
         loaded_at = datetime.now(timezone.utc).replace(tzinfo=None)
         merge_batch_rows(batch.sparkSession, config, table, batch.select(*BRONZE_READ_COLUMNS).toLocalIterator(), counts, loaded_at)
 
-    stream = spark.readStream.format("iceberg").load(qualified_table(config, BRONZE_TABLE))
+    stream = spark.readStream.format("iceberg").option("streaming-skip-delete-snapshots", "true").load(qualified_table(config, BRONZE_TABLE))
     query = stream.writeStream.foreachBatch(merge_batch).option("checkpointLocation", checkpoint).trigger(availableNow=True).start()
     query.awaitTermination()
     return counts
