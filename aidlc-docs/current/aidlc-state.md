@@ -3,7 +3,7 @@
 ## Project Information
 - Project Type: Brownfield
 - Start Date: 2026-12-02T09:30:00Z
-- Current Stage: CONSTRUCTION - Code Generation
+- Current Stage: CONSTRUCTION - Build and Test
 - Intent: The audit product's fourth source, Spark lineage: OpenLineage events from the platform's lineage bucket landed in a new subproject `lineage` (bronze, silver, gold): runs, input and output tables, and column lineage, linked to Airflow runs and to the Polaris reports.
 - Intent ID: 20261202-spark-lineage-audit
 - Previous Intent: aidlc-docs/archive/20261130-airflow-job-audit (closed)
@@ -26,8 +26,8 @@
 ### CONSTRUCTION PHASE
 - [x] Functional Design — approved 2026-12-02 (`construction/lineage/functional-design/`)
 - [ ] NFR Requirements, NFR Design, Infrastructure Design — SKIP
-- [ ] Code Generation — generated, awaiting approval (`construction/lineage/code/code-summary.md`)
-- [ ] Build and Test
+- [x] Code Generation — approved 2026-12-02 (`construction/lineage/code/code-summary.md`)
+- [ ] Build and Test — in progress (PR into uat, then uat and prod runs)
 ### DEPLOY PHASE
 - [ ] Deploy handoff
 
@@ -42,7 +42,7 @@
 <!-- intent-lifecycle:start -->
 ```json
 {
-  "current_stage": "CONSTRUCTION - Code Generation",
+  "current_stage": "CONSTRUCTION - Build and Test",
   "intent_id": "20261202-spark-lineage-audit",
   "name": "Spark Lineage Audit",
   "previous_intent": "aidlc-docs/archive/20261130-airflow-job-audit",
