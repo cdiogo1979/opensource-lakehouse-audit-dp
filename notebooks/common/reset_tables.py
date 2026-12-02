@@ -93,9 +93,8 @@ def reset(spark, config, project: str, tables: Iterable[str], confirm: object, d
         if not spark.catalog.tableExists(qualified):
             result["tables"].append({"table": table, "result": "absent"})
             continue
-        rows = spark.table(qualified).count()
         for statement in statements(config, table, datetime.now(timezone.utc).replace(tzinfo=None)):
             spark.sql(statement)
-        result["tables"].append({"table": table, "result": "emptied", "rows_deleted": rows})
+        result["tables"].append({"table": table, "result": "emptied"})  # the deleted rows are in the table history
     result["checkpoints_deleted"] = delete(spark, folder)
     return result

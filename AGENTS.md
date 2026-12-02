@@ -98,6 +98,7 @@ aidlc-docs/knowledge/
   - Entry points run on the platform's Python 3.10 set (PyYAML, requests, pandas, numpy, pyarrow, ...) plus `requirements.txt`.
   - `requirements.txt` holds only plain, pinned requirements (`name==version`): no pip options, URLs, paths, or `pyspark`/`py4j`/`pip`/`setuptools`/`wheel`. Every package must have a CPython 3.10 Linux aarch64 wheel for glibc 2.31 or older, and must not need a different version of a platform package. CI (`lakehouse-validate-workflows .`) checks this.
   - Test tools go in `requirements-dev.txt`.
+- **Spark jobs stay DataFrames**: never collect a DataFrame to the driver (`collect`, `toPandas`, `toLocalIterator`) to rebuild it with `createDataFrame`, never use RDDs, and never count rows in a load (Spark metrics and table history hold them); express logic with Spark SQL functions and, only where Python is needed, Python UDFs from `notebooks/common` (`spark_frames.py`). Test DataFrame code in `tests/spark/` (`scripts/verify/spark-tests.sh`).
 - **Python style**: Google-style docstrings on new functions, Black and Ruff with line length 200, Flake8 and Bandit clean (`scripts/code_quality.sh all`).
 - **Keep the docs current**: update `README.md`, and this file if a rule changes, whenever the layout or a contract changes. Whenever a notebook changes, revise its title cell so it describes the notebook's current purpose, inputs and effects.
 - **AI-DLC work**: follow `.agents/skills/aidlc-workflows/SKILL.md`; artifacts live in `aidlc-docs/`.

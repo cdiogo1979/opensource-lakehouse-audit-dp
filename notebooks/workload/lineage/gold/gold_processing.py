@@ -19,7 +19,8 @@
 # (`source_loaded_at`). A run takes the tables whose silver runs, datasets or columns were
 # merged since then, recomputes only their rows from silver with Spark SQL, and merges them:
 # changed rows are updated, new ones inserted, and columns a recomputed table no longer has
-# are deleted. The first run (or a run after a reset) computes every table.
+# are deleted (all in Spark SQL; nothing is counted or collected). The first run (or a run
+# after a reset) computes every table.
 #
 # Requires the silver tables (`silver/silver_processing.py`). In Airflow,
 # `workflows/lineage/lineage_audit.json` runs it every hour after the silver task (task
@@ -219,16 +220,35 @@ WHERE t.column_name <> ''
 """  # nosec B608 - names from config and module constants; values are escaped literals
 
 
-def merge_sql(config, table: str, view: str, changed: list) -> str:
-    """The ``MERGE INTO`` of a gold table; columns of recomputed tables that are gone are deleted."""
+def source_sql(config, table: str, view: str) -> str:
+    """The MERGE source: the recomputed rows, plus delete markers for the gold rows of recomputed
+    tables that the recomputation no longer has (columns a table dropped). All in SQL: nothing
+    is collected to the driver."""
+    if table != COLUMN_LATEST:
+        return f"SELECT *, false AS _gone FROM {view}"  # nosec B608 - names from module constants and config; no user input
     keys = GOLD_KEY_COLUMNS[table]
+    nulls = ", ".join(f"t.`{name}`" if name in keys else f"CAST(NULL AS {kind}) AS `{name}`" for name, kind in GOLD_COLUMNS[table])
+    on = " AND ".join(f"u.`{key}` = t.`{key}`" for key in keys)
+    return (
+        f"SELECT *, false AS _gone FROM {view} UNION ALL "
+        f"SELECT {nulls}, true AS _gone FROM {qualified_table(config, table)} t "  # nosec B608 - names from config and module constants
+        "JOIN lineage_changed_tables c ON c.catalog = t.catalog AND c.namespace = t.namespace AND c.table_name = t.table_name "
+        f"LEFT ANTI JOIN {view} u ON {on}"
+    )
+
+
+def merge_sql(config, table: str, source: str) -> str:
+    """The ``MERGE INTO`` of a gold table from ``source`` (``source_sql``): update, insert, delete gone rows."""
+    keys = GOLD_KEY_COLUMNS[table]
+    names = [name for name, _ in GOLD_COLUMNS[table]]
     condition = " AND ".join(f"t.`{key}` = s.`{key}`" for key in keys)
-    merge = f"MERGE INTO {qualified_table(config, table)} t USING {view} s ON {condition}"  # nosec B608 - names from config and module constants; values are escaped literals
-    merge += " WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *"
-    if table != COLUMN_LATEST or not changed:
-        return merge
-    tables = ", ".join(sql_text("\u0001".join(key)) for key in changed)
-    return f"{merge} WHEN NOT MATCHED BY SOURCE AND concat_ws('\\u0001', t.`catalog`, t.`namespace`, t.`table_name`) IN ({tables}) THEN DELETE"
+    updates = ", ".join(f"t.`{name}` = s.`{name}`" for name in names if name not in keys)
+    columns, values = ", ".join(f"`{name}`" for name in names), ", ".join(f"s.`{name}`" for name in names)
+    return (
+        f"MERGE INTO {qualified_table(config, table)} t USING {source} s ON {condition} "  # nosec B608 - names from config and module constants
+        f"WHEN MATCHED AND s._gone THEN DELETE WHEN MATCHED THEN UPDATE SET {updates} "
+        f"WHEN NOT MATCHED AND NOT s._gone THEN INSERT ({columns}) VALUES ({values})"
+    )
 
 
 # %% [markdown]
@@ -242,32 +262,30 @@ QUERIES = {TABLE_LATEST: table_latest_sql, COLUMN_LATEST: column_latest_sql}
 
 
 def high_water(spark, config) -> Optional[datetime]:
-    """The latest silver ``loaded_at`` (None when silver is empty)."""
+    """The latest commit time of the silver tables, from Iceberg's snapshot metadata (no data scan)."""
     tables = [qualified_table(config, t) for t in (RUN_TABLE, DATASET_TABLE, COLUMN_TABLE)]
-    parts = " UNION ALL ".join(f"SELECT max(loaded_at) AS loaded_at FROM {name}" for name in tables)  # nosec B608 - names from config and module constants; values are escaped literals
-    return spark.sql(f"SELECT max(loaded_at) FROM ({parts})").collect()[0][0]  # nosec B608 - names from config and module constants; values are escaped literals
+    parts = " UNION ALL ".join(f"SELECT max(committed_at) AS committed_at FROM {name}.snapshots" for name in tables)  # nosec B608 - names from config and module constants
+    return spark.sql(f"SELECT max(committed_at) FROM ({parts})").first()[0]  # nosec B608 - names from config and module constants
 
 
 def watermark(spark, config, table: str) -> Optional[datetime]:
-    return spark.sql(f"SELECT max(source_loaded_at) FROM {qualified_table(config, table)}").collect()[0][0]  # nosec B608 - names from config and module constants; values are escaped literals
+    """How far a gold table has caught up (its latest ``source_loaded_at``)."""
+    return spark.sql(f"SELECT max(source_loaded_at) FROM {qualified_table(config, table)}").first()[0]  # nosec B608 - names from config and module constants
 
 
 def process_table(spark, config, table: str, until: datetime) -> dict:
-    """Recompute and merge the changed tables' rows of one gold table; returns its counts."""
+    """Recompute the changed tables' rows of one gold table and merge them (no counts)."""
     spark.sql(create_table_sql(config, table))
     since = watermark(spark, config, table)
     record = {"table": qualified_table(config, table), "since": since.isoformat() if since else None, "until": until.isoformat()}
     if since is not None and since >= until:
-        return {**record, "changed_tables": 0, "rows": 0}
+        return {**record, "merged": False}
     spark.sql(changed_tables_sql(config, since, until)).createOrReplaceTempView("lineage_changed_tables")
-    changed = [tuple(row) for row in spark.sql("SELECT catalog, namespace, table_name FROM lineage_changed_tables").collect()]
-    if not changed:
-        return {**record, "changed_tables": 0, "rows": 0}
     view = f"{table}_updates"
     spark.sql(QUERIES[table](config, until)).createOrReplaceTempView(view)
-    rows = spark.table(view).count()
-    spark.sql(merge_sql(config, table, view, changed))
-    return {**record, "changed_tables": len(changed), "rows": rows}
+    spark.sql(source_sql(config, table, view)).createOrReplaceTempView(f"{view}_source")
+    spark.sql(merge_sql(config, table, f"{view}_source"))
+    return {**record, "merged": True}
 
 
 def process(spark, config) -> dict:
@@ -281,7 +299,7 @@ def process(spark, config) -> dict:
     results, failed = [], []
     for table in GOLD_TABLES:
         if until is None:
-            results.append({"table": table, "changed_tables": 0, "rows": 0})
+            results.append({"table": table, "merged": False})
             continue
         try:
             record = process_table(spark, config, table, until)

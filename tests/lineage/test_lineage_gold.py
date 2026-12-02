@@ -1,6 +1,7 @@
 """The lineage gold notebook (latest lineage per table and per column, LR-24 to LR-28): SQL and incremental runs."""
 
 from datetime import datetime
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -47,53 +48,51 @@ def test_columns_take_the_latest_lineage_run_and_list_every_column_of_the_latest
     assert "WHERE NOT col.self_reference AND col.input_table IS NOT NULL" in sql and "WHERE x.recency = 1" in sql
 
 
-def test_the_column_merge_deletes_only_gone_columns_of_recomputed_tables():
-    sql = gold.merge_sql(CONFIG, la.COLUMN_LATEST, "v", [("lakehouse_uat", "default_lhuat", "tpch_region"), ("c", "n", "it's")])
-    assert sql.startswith("MERGE INTO lakehouse_uat.audit_lhuat.lineage_column_latest t USING v s ON t.`catalog` = s.`catalog`")
-    assert "AND t.`column_name` = s.`column_name` WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *" in sql
-    assert "WHEN NOT MATCHED BY SOURCE AND concat_ws('\\u0001', t.`catalog`, t.`namespace`, t.`table_name`) IN (" in sql
-    assert "'c\u0001n\u0001it\\'s'" in sql and sql.endswith("THEN DELETE")
-    assert "NOT MATCHED BY SOURCE" not in gold.merge_sql(CONFIG, la.TABLE_LATEST, "v", [("a", "b", "c")])
+def test_gone_columns_of_recomputed_tables_are_deleted_by_markers_built_in_sql():
+    source = gold.source_sql(CONFIG, la.COLUMN_LATEST, "v")
+    assert source.startswith("SELECT *, false AS _gone FROM v UNION ALL SELECT t.`catalog`, t.`namespace`, t.`table_name`, t.`column_name`, CAST(NULL AS STRING) AS `product`")
+    assert "JOIN lineage_changed_tables c ON" in source and "LEFT ANTI JOIN v u ON u.`catalog` = t.`catalog`" in source
+    assert gold.source_sql(CONFIG, la.TABLE_LATEST, "v") == "SELECT *, false AS _gone FROM v"
+    merge = gold.merge_sql(CONFIG, la.COLUMN_LATEST, "v_source")
+    assert merge.startswith("MERGE INTO lakehouse_uat.audit_lhuat.lineage_column_latest t USING v_source s ON t.`catalog` = s.`catalog`")
+    assert "WHEN MATCHED AND s._gone THEN DELETE WHEN MATCHED THEN UPDATE SET t.`product` = s.`product`" in merge
+    assert "WHEN NOT MATCHED AND NOT s._gone THEN INSERT (`catalog`" in merge and "_gone`" not in merge.split("INSERT (")[1]
 
 
 class GoldSpark:
-    """Answers the watermark and change queries; records the rest."""
+    """Answers the high-water and watermark queries; records the rest."""
 
-    def __init__(self, high_water, watermarks, changed):
-        self.high_water, self.watermarks, self.changed, self.statements = high_water, watermarks, changed, []
+    def __init__(self, high_water, watermarks):
+        self.high_water, self.watermarks, self.statements = high_water, watermarks, []
         self.conf = SimpleNamespace(set=lambda *a: None)
         self.catalog = SimpleNamespace(tableExists=lambda name: True)
 
     def sql(self, statement):
         self.statements.append(statement)
-        if statement.startswith("SELECT max(loaded_at)"):
-            return SimpleNamespace(collect=lambda: [(self.high_water,)])
+        if statement.startswith("SELECT max(committed_at)"):
+            return SimpleNamespace(first=lambda: (self.high_water,))
         if statement.startswith("SELECT max(source_loaded_at)"):
             table = statement.rsplit(".", 1)[1]
-            return SimpleNamespace(collect=lambda: [(self.watermarks.get(table),)])
-        if statement.startswith("SELECT catalog, namespace, table_name FROM lineage_changed_tables"):
-            return SimpleNamespace(collect=lambda: self.changed)
-        return SimpleNamespace(createOrReplaceTempView=lambda name: None, collect=lambda: [])
-
-    def table(self, name):
-        return SimpleNamespace(count=lambda: 7)
+            return SimpleNamespace(first=lambda: (self.watermarks.get(table),))
+        return SimpleNamespace(createOrReplaceTempView=lambda name: None)
 
 
-def test_a_run_recomputes_only_changed_tables_and_merges_them():
-    spark = GoldSpark(UNTIL, {}, [("lakehouse_uat", "default_lhuat", "tpch_region")])
+def test_a_run_recomputes_changed_tables_and_merges_without_counting_or_collecting():
+    spark = GoldSpark(UNTIL, {})
     summary = gold.process(spark, CONFIG)
-    assert [(r["changed_tables"], r["rows"]) for r in summary["tables"]] == [(1, 7), (1, 7)]
+    assert [r["merged"] for r in summary["tables"]] == [True, True]
+    assert "FROM lakehouse_uat.audit_lhuat.lineage_run.snapshots" in spark.statements[0]
     merges = [s for s in spark.statements if s.startswith("MERGE INTO")]
-    assert len(merges) == 2 and "lineage_table_latest" in merges[0] and "NOT MATCHED BY SOURCE" in merges[1]
+    assert len(merges) == 2 and "lineage_table_latest" in merges[0] and "s._gone THEN DELETE" in merges[1]
+    text = Path(gold.__file__).read_text()
+    assert ".count()" not in text and ".collect()" not in text
 
 
-def test_nothing_changed_means_no_merge():
-    spark = GoldSpark(UNTIL, {"lineage_table_latest": UNTIL, "lineage_column_latest": SINCE}, [])
-    summary = gold.process(spark, CONFIG)
-    assert [r["changed_tables"] for r in summary["tables"]] == [0, 0]
+def test_nothing_new_in_silver_means_no_merge():
+    spark = GoldSpark(UNTIL, {"lineage_table_latest": UNTIL, "lineage_column_latest": UNTIL})
+    assert [r["merged"] for r in gold.process(spark, CONFIG)["tables"]] == [False, False]
     assert not any(s.startswith("MERGE INTO") for s in spark.statements)
-    empty = GoldSpark(None, {}, [])
-    assert [r["rows"] for r in gold.process(empty, CONFIG)["tables"]] == [0, 0]
+    assert [r["merged"] for r in gold.process(GoldSpark(None, {}), CONFIG)["tables"]] == [False, False]
 
 
 def test_one_failing_gold_table_doesnt_stop_the_other(monkeypatch):
@@ -104,11 +103,11 @@ def test_one_failing_gold_table_doesnt_stop_the_other(monkeypatch):
 
     monkeypatch.setattr(gold, "process_table", process_table)
     with pytest.raises(RuntimeError, match="lineage_table_latest"):
-        gold.process(GoldSpark(UNTIL, {}, []), CONFIG)
+        gold.process(GoldSpark(UNTIL, {}), CONFIG)
 
 
 def test_gold_needs_silver():
-    spark = GoldSpark(UNTIL, {}, [])
+    spark = GoldSpark(UNTIL, {})
     spark.catalog = SimpleNamespace(tableExists=lambda name: False)
     with pytest.raises(RuntimeError, match="silver_processing"):
         gold.process(spark, CONFIG)

@@ -1,12 +1,13 @@
 """The lineage notebooks (L2–L4) with fakes for Spark: deploy, bronze expressions, silver merges (LR-1 to LR-20)."""
 
 import json
+from pathlib import Path
 from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
 
-from lineage_events import BRONZE, action_event, app_event, lineage, table
+from lineage_events import BRONZE
 from lineage_testing import load_notebook
 from notebooks.common import lineage_audit as la
 from notebooks.common.config_loader import EnvironmentConfig
@@ -114,7 +115,7 @@ def test_bronze_streams_new_files_into_the_table_until_caught_up():
     assert ("format", ("text",)) in calls and ("option", ("wholetext", "true")) in calls and ("option", ("maxFileAge", "31d")) in calls
     assert ("load", ("s3a://lakehouse-lineage/*/*/*/*/*.json",)) in calls and ("toTable", ("lakehouse_uat.audit_lhuat.lineage_openlineage_event_s3_brz",)) in calls
     assert ("option", ("checkpointLocation", "s3ckpt://bucket-audit-uat/checkpoints/lineage/lineage_openlineage_event_s3_brz")) in calls
-    assert ("conf", "spark.sql.session.timeZone", "UTC") in spark.calls and (record["files"], record["batches"]) == (5, 2)
+    assert ("conf", "spark.sql.session.timeZone", "UTC") in spark.calls and record["files"] == 5  # Spark's progress metrics
     with pytest.raises(RuntimeError, match="lineage_deploy"):
         bronze.process(StreamSpark(tables=()), CONFIG)
 
@@ -161,24 +162,29 @@ def bronze_row(event, **extra):
     return {**BRONZE, "payload": json.dumps(event), **extra}
 
 
-def test_a_chunk_is_parsed_reduced_and_merged_per_table():
-    source, target = table("tpch_region_db_brz"), table("tpch_region")
-    target["facets"]["columnLineage"] = lineage(("r_name", source, "r_name"))
-    rows = [
-        bronze_row(app_event()),
-        bronze_row(app_event("COMPLETE", "2026-12-02T11:30:00Z")),
-        bronze_row(action_event(inputs=[source], outputs=[target])),
-        {**BRONZE, "payload": "x", "parse_error": "invalid_event"},
-    ]
-    for table_name, merged in ((la.RUN_TABLE, 2), (la.DATASET_TABLE, 2), (la.COLUMN_TABLE, 1)):
-        session, counts = SilverSession(), {"rows_read": 0, "rows_merged": 0, "rows_skipped": 0}
-        silver.merge_batch_rows(session, CONFIG, table_name, rows, counts, NOW)
-        assert counts["rows_read"] == 4 and counts["rows_merged"] == merged, table_name
-        assert session.statements[0].startswith(f"MERGE INTO lakehouse_uat.audit_lhuat.{table_name} t USING {table_name}_updates s")
-        assert all(len(row) == len(la.SILVER_COLUMNS[table_name]) for row in session.frames[0][0])
-    run_counts = {"rows_read": 0, "rows_merged": 0, "rows_skipped": 0}
-    silver.merge_batch_rows(SilverSession(), CONFIG, la.RUN_TABLE, rows, run_counts, NOW)
-    assert run_counts["rows_skipped"] == 1
+class BatchSession:
+    """Records the SQL a micro-batch runs; every query returns a frame that records its own calls."""
+
+    def __init__(self):
+        self.statements, self.views, self.udfs = [], [], []
+        self.udf = SimpleNamespace(register=lambda name, function, kind: self.udfs.append(name))
+
+    def sql(self, statement):
+        self.statements.append(statement)
+        return SimpleNamespace(
+            createOrReplaceTempView=self.views.append,
+            selectExpr=lambda *columns: SimpleNamespace(createOrReplaceTempView=self.views.append, columns=columns),
+        )
+
+
+def test_a_micro_batch_is_parsed_and_merged_in_spark_sql_without_counting():
+    session = BatchSession()
+    batch = SimpleNamespace(sparkSession=session, createOrReplaceTempView=session.views.append)
+    silver.merge_batch(batch, CONFIG, la.RUN_TABLE, NOW)
+    assert session.udfs == [la.REDACT_UDF] and session.views == ["lineage_batch", "lineage_events", "lineage_run_updates"]
+    assert "from_json(payload" in session.statements[0] and session.statements[-1].startswith("MERGE INTO lakehouse_uat.audit_lhuat.lineage_run t USING lineage_run_updates s")
+    text = Path(silver.__file__).read_text()
+    assert ".count()" not in text and "toLocalIterator" not in text and "createDataFrame" not in text
 
 
 def test_one_failing_table_doesnt_stop_the_others(monkeypatch):

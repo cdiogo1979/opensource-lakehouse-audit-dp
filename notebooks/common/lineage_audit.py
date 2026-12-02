@@ -12,14 +12,11 @@ read through ``platform_sources.spark_lineage``.
 
 from __future__ import annotations
 
-import json
 import re
-from datetime import date, datetime
-from typing import Any, Iterable, Mapping, Optional
+from datetime import date
+from typing import Any, Optional
 
-from notebooks.common.audit_sql import redact_credentials, to_int, utc_naive
-
-_ISO_TIME = re.compile(r"(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:?\d{2})?")
+from notebooks.common.audit_sql import redact_credentials
 
 # --- Source and contracts (LR-1 to LR-5, LR-17) ------------------------------------------
 
@@ -31,6 +28,7 @@ KEY_PATTERN = r"^([a-z0-9][a-z0-9-]*)/([a-z0-9][a-z0-9-]*)/([0-9]{4}-[0-9]{2}-[0
 _KEY = re.compile(KEY_PATTERN)
 MAX_FILE_AGE = "31d"
 SQL_LIMIT = 20_000
+MIN_TIME_SQL = "TIMESTAMP'0001-01-01 00:00:00'"
 
 BRONZE_TABLE = "lineage_openlineage_event_s3_brz"
 BRONZE_COLUMNS = (
@@ -154,6 +152,7 @@ WRITE_ONCE_COLUMNS = ("event_date", "first_copied_at")
 RUN_STATE_COLUMNS = ("state", "state_rank", "state_time")
 RUN_TIME_COLUMNS = ("started_at", "ended_at", "duration_seconds")
 DATASET_FLAG_COLUMNS = ("self_reference", "event_time")
+DATASET_VALUE_COLUMNS = tuple(name for name, _ in SILVER_COLUMNS[DATASET_TABLE] if name not in SILVER_KEY_COLUMNS[DATASET_TABLE] + WRITE_ONCE_COLUMNS + DATASET_FLAG_COLUMNS + ("loaded_at",))
 
 
 def source_path(config) -> str:
@@ -188,379 +187,237 @@ def parse_object_key(key: Any) -> Optional[dict]:
     return {"product": match.group(1), "environment": match.group(2), "object_date": day, "root_run_id": match.group(4)}
 
 
-# --- Event access (LR-21) ----------------------------------------------------------------
-
-
-def parse_event(payload: Any) -> Optional[dict]:
-    """The event as a dict, or ``None`` for anything that isn't a JSON object."""
-    if isinstance(payload, Mapping):
-        return dict(payload)
-    if not isinstance(payload, (str, bytes)):
-        return None
-    try:
-        value = json.loads(payload)
-    except (ValueError, RecursionError):
-        return None
-    return value if isinstance(value, dict) else None
-
-
-def _get(value: Any, *path: str) -> Any:
-    for part in path:
-        if not isinstance(value, Mapping):
-            return None
-        value = value.get(part)
-    return value
-
-
-def _text(value: Any) -> Optional[str]:
-    if isinstance(value, bool) or value is None:
-        return None
-    if isinstance(value, (int, float)):
-        return str(value)
-    if isinstance(value, str):
-        return value or None
-    return None
-
-
-def _list(value: Any) -> list:
-    return [item for item in value if isinstance(item, Mapping)] if isinstance(value, list) else []
-
-
-def _bool(value: Any) -> Optional[bool]:
-    return value if isinstance(value, bool) else None
-
-
-def _meta(row: Mapping) -> dict:
-    """The bronze fields every silver row carries."""
-    return {
-        "event_date": row.get("object_date"),
-        "product": row.get("product"),
-        "environment": row.get("environment"),
-        "first_copied_at": row.get("copied_at"),
-        "copy_task": row.get("copy_task"),
-    }
-
-
-def event_timestamp(value: Any) -> Optional[datetime]:
-    """An OpenLineage ``eventTime`` as a UTC ``datetime`` without time zone (LR-21).
-
-    OpenLineage writes 1 to 9 fraction digits (``11:35:47.12Z``), which Python 3.10's
-    ``fromisoformat`` refuses: the fraction is normalized to microseconds first.
-    """
-    if not isinstance(value, str):
-        return None
-    match = _ISO_TIME.fullmatch(value.strip())
-    if not match:
-        return None
-    day, clock, fraction, zone = match.groups()
-    zone = "+00:00" if zone in (None, "Z") else (zone if ":" in zone else zone[:3] + ":" + zone[3:])
-    return utc_naive(f"{day}T{clock}.{(fraction or '0')[:6].ljust(6, '0')}{zone}")
-
-
-# --- Runs (LR-7 to LR-12) ----------------------------------------------------------------
+# --- Silver in Spark SQL (LR-6 to LR-21) ------------------------------------------------
+#
+# The silver job reads each micro-batch as a DataFrame and builds every silver table with the
+# SQL below (no rows on the driver). Only credential redaction of SQL text is Python, as the
+# UDF ``lineage_redact_sql`` (``redact_sql``).
 
 STATE_RANK = {"START": 1, "RUNNING": 2, "COMPLETE": 3, "FAIL": 3, "ABORT": 3}
+REDACT_UDF = "lineage_redact_sql"
 
-
-def root_task(root_namespace: Optional[str], root_name: Optional[str], job_namespace: Optional[str]) -> tuple:
-    """``(dag_id, task_id)`` of an Airflow root job ``<dag_id>.<task_id>`` in the run's own namespace, else ``(None, None)`` (LR-8)."""
-    if not root_name or not job_namespace or root_namespace != job_namespace or "." not in root_name:
-        return None, None
-    dag_id, task_id = root_name.split(".", 1)
-    return (dag_id, task_id) if dag_id and task_id else (None, None)
+_STATS = "struct<rowCount:bigint,size:bigint,fileCount:bigint>"
+_TRANSFORMATION = "struct<type:string,subtype:string,description:string,masking:boolean>"
+_INPUT_FIELD = f"struct<namespace:string,name:string,field:string,transformations:array<{_TRANSFORMATION}>>"
+_DATASET = (
+    "struct<namespace:string,name:string,facets:struct<"
+    "catalog:struct<name:string>,"
+    "symlinks:struct<identifiers:array<struct<namespace:string,name:string,type:string>>>,"
+    "storage:struct<storageLayer:string,fileFormat:string>,"
+    "version:struct<datasetVersion:string>,"
+    "schema:struct<fields:array<struct<name:string>>>,"
+    f"columnLineage:struct<fields:map<string,struct<inputFields:array<{_INPUT_FIELD}>>>>>,"
+    f"inputFacets:struct<inputStatistics:{_STATS}>,outputFacets:struct<outputStatistics:{_STATS}>>"
+)
+_JOB_REF = "struct<run:struct<runId:string>,job:struct<namespace:string,name:string>>"
+EVENT_SCHEMA = (
+    "struct<eventTime:string,eventType:string,"
+    "run:struct<runId:string,facets:struct<"
+    f"parent:struct<run:struct<runId:string>,job:struct<namespace:string,name:string>,root:{_JOB_REF}>,"
+    "spark_applicationDetails:struct<applicationId:string,appName:string,userName:string>,"
+    "processing_engine:struct<version:string,openlineageAdapterVersion:string>>>,"
+    "job:struct<namespace:string,name:string,facets:struct<"
+    "jobType:struct<jobType:string,processingType:string>,sql:struct<query:string>>>,"
+    f"inputs:array<{_DATASET}>,outputs:array<{_DATASET}>>"
+)
 
 
 def redact_sql(sql: Any) -> Optional[str]:
-    """SQL text with credentials as ``'***'``, at most ``SQL_LIMIT`` characters (LR-12)."""
-    text = _text(sql)
-    if text is None:
+    """SQL text with credentials as ``'***'``, at most ``SQL_LIMIT`` characters (LR-12; the UDF body)."""
+    if not isinstance(sql, str) or not sql:
         return None
     try:
-        redacted = redact_credentials(text)
+        redacted = redact_credentials(sql)
     except Exception:  # noqa: BLE001 - unparseable SQL is dropped rather than kept unredacted
         return None
     return redacted[:SQL_LIMIT] if redacted else None
 
 
-def duration_seconds(started_at: Optional[datetime], ended_at: Optional[datetime]) -> Optional[float]:
-    if started_at is None or ended_at is None or ended_at < started_at:
-        return None
-    return (ended_at - started_at).total_seconds()
+def sql_text(value: str) -> str:
+    """A Spark SQL string literal."""
+    return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
-def run_row(event: Mapping, row: Mapping) -> Optional[dict]:
-    """One ``lineage_run`` row from an event and its bronze row, or ``None`` without a run ID."""
-    run_id = _text(_get(event, "run", "runId"))
-    if run_id is None:
-        return None
-    event_type = _text(event.get("eventType"))
-    event_time = event_timestamp(event.get("eventTime"))
-    rank = STATE_RANK.get(event_type or "", 0)
-    if event_time is None:
-        rank = 0
-    job_namespace = _text(_get(event, "job", "namespace"))
-    job_type = _text(_get(event, "job", "facets", "jobType", "jobType"))
-    facets = _get(event, "run", "facets")
-    parent = _get(facets, "parent")
-    root = _get(parent, "root") if isinstance(_get(parent, "root"), Mapping) else parent
-    root_namespace, root_name = _text(_get(root, "job", "namespace")), _text(_get(root, "job", "name"))
-    dag_id, task_id = root_task(root_namespace, root_name, job_namespace)
-    app = _get(facets, "spark_applicationDetails")
-    engine = _get(facets, "processing_engine")
-    started_at = event_time if event_type == "START" and rank else None
-    ended_at = event_time if rank == 3 else None
+def events_sql(view: str) -> str:
+    """The parsed events of a bronze view: bronze fields, the event struct ``e`` and ``event_time`` (LR-6)."""
+    return (
+        "SELECT object_date, product, environment, root_run_id, copied_at, copy_task, e, "  # nosec B608 - names from module constants and config; no user input
+        "try_cast(e.eventTime AS TIMESTAMP) AS event_time "
+        f"FROM (SELECT *, from_json(payload, {sql_text(EVENT_SCHEMA)}) AS e FROM {view} WHERE parse_error IS NULL) "
+        "WHERE e.run.runId IS NOT NULL AND e.run.runId <> '' AND object_date IS NOT NULL"
+    )
+
+
+def _nonempty(expression: str) -> str:
+    return f"nullif({expression}, '')"
+
+
+def resolved(facets: str, name: str) -> dict:
+    """``catalog``, ``namespace``, ``table`` expressions of a dataset (LR-13): facets first, else the storage name."""
+    catalog = f"{facets}.catalog.name"
+    symlink = f"element_at(filter({facets}.symlinks.identifiers, i -> i.type = 'TABLE' AND i.name RLIKE '^.+[.][^.]+$'), 1).name"
+    sym_namespace, sym_table = f"regexp_extract({symlink}, '^(.+)[.]([^.]+)$', 1)", f"regexp_extract({symlink}, '^(.+)[.]([^.]+)$', 2)"
+    path_ok = f"(size(split({name}, '/')) = 3 AND NOT exists(split({name}, '/'), p -> p = ''))"
+    from_facets = f"({_nonempty(catalog)} IS NOT NULL AND {_nonempty(sym_namespace)} IS NOT NULL AND {_nonempty(sym_table)} IS NOT NULL)"
     return {
-        **_meta(row),
-        "run_id": run_id,
-        "root_run_id": row.get("root_run_id"),
-        "job_namespace": job_namespace,
-        "job_name": _text(_get(event, "job", "name")),
-        "run_level": ("application" if job_type == "APPLICATION" else "action") if job_type else None,
-        "job_type": job_type,
-        "processing_type": _text(_get(event, "job", "facets", "jobType", "processingType")),
-        "parent_run_id": _text(_get(parent, "run", "runId")),
-        "parent_job_name": _text(_get(parent, "job", "name")),
-        "root_job_name": root_name,
-        "root_dag_id": dag_id,
-        "root_task_id": task_id,
-        "application_id": _text(_get(app, "applicationId")),
-        "app_name": _text(_get(app, "appName")),
-        "spark_user": _text(_get(app, "userName")),
-        "spark_version": _text(_get(engine, "version")),
-        "openlineage_version": _text(_get(engine, "openlineageAdapterVersion")),
-        "sql": redact_sql(_get(event, "job", "facets", "sql", "query")),
-        "state": event_type if rank else None,
-        "state_rank": rank,
-        "state_time": event_time if rank else None,
-        "started_at": started_at,
-        "ended_at": ended_at,
-        "duration_seconds": duration_seconds(started_at, ended_at),
+        "catalog": f"CASE WHEN {from_facets} THEN {catalog} WHEN {path_ok} THEN coalesce({_nonempty(catalog)}, split({name}, '/')[0]) END",
+        "namespace": f"CASE WHEN {from_facets} THEN {sym_namespace} WHEN {path_ok} THEN split({name}, '/')[1] END",
+        "table": f"CASE WHEN {from_facets} THEN {sym_table} WHEN {path_ok} THEN split({name}, '/')[2] END",
     }
 
 
-def _state_key(row: Mapping) -> tuple:
-    return (row.get("state_rank") or 0, row.get("state_time") or datetime.min, row.get("state") or "")
+def _state_rank(event_type: str, time: str) -> str:
+    cases = " ".join(f"WHEN {event_type} = '{name}' THEN {rank}" for name, rank in STATE_RANK.items())
+    return f"CASE WHEN {time} IS NULL THEN 0 {cases} ELSE 0 END"
 
 
-def _least(a, b):
-    return b if a is None else a if b is None else min(a, b)
+def run_rows_sql(events_view: str) -> str:
+    """``lineage_run``: one row per run of the batch, reduced with the MERGE's rules (LR-7 to LR-11)."""
+    root = "coalesce(e.run.facets.parent.root.job, e.run.facets.parent.job)"
+    per_event = f"""
+SELECT
+    e.run.runId AS run_id, object_date, product, environment, root_run_id, copied_at, copy_task, event_time,
+    e.job.namespace AS job_namespace, e.job.name AS job_name,
+    CASE WHEN e.job.facets.jobType.jobType IS NULL THEN NULL WHEN e.job.facets.jobType.jobType = 'APPLICATION' THEN 'application' ELSE 'action' END AS run_level,
+    e.job.facets.jobType.jobType AS job_type, e.job.facets.jobType.processingType AS processing_type,
+    e.run.facets.parent.run.runId AS parent_run_id, e.run.facets.parent.job.name AS parent_job_name,
+    {root}.name AS root_job_name,
+    CASE WHEN {root}.namespace = e.job.namespace AND {root}.name RLIKE '^[^.]+[.].+$' THEN regexp_extract({root}.name, '^([^.]+)[.](.+)$', 1) END AS root_dag_id,
+    CASE WHEN {root}.namespace = e.job.namespace AND {root}.name RLIKE '^[^.]+[.].+$' THEN regexp_extract({root}.name, '^([^.]+)[.](.+)$', 2) END AS root_task_id,
+    e.run.facets.spark_applicationDetails.applicationId AS application_id,
+    e.run.facets.spark_applicationDetails.appName AS app_name,
+    e.run.facets.spark_applicationDetails.userName AS spark_user,
+    e.run.facets.processing_engine.version AS spark_version,
+    e.run.facets.processing_engine.openlineageAdapterVersion AS openlineage_version,
+    {REDACT_UDF}(e.job.facets.sql.query) AS sql,
+    e.eventType AS event_type,
+    {_state_rank("e.eventType", "event_time")} AS state_rank
+FROM {events_view}"""  # nosec B608 - names from module constants and config; no user input
+    order = f"struct(state_rank, coalesce(CASE WHEN state_rank > 0 THEN event_time END, {MIN_TIME_SQL}), coalesce(CASE WHEN state_rank > 0 THEN event_type END, ''))"
+    attributes = (
+        "product",
+        "environment",
+        "root_run_id",
+        "job_namespace",
+        "job_name",
+        "run_level",
+        "job_type",
+        "processing_type",
+        "parent_run_id",
+        "parent_job_name",
+        "root_job_name",
+        "root_dag_id",
+        "root_task_id",
+        "application_id",
+        "app_name",
+        "spark_user",
+        "spark_version",
+        "openlineage_version",
+        "sql",
+    )
+    kept = ",\n    ".join(f"max({name}) AS {name}" for name in attributes)
+    return f"""
+SELECT *,
+    CASE WHEN ended_at >= started_at THEN CAST((unix_micros(ended_at) - unix_micros(started_at)) / 1000000.0 AS DOUBLE) END AS duration_seconds
+FROM (
+SELECT
+    run_id, min(object_date) AS event_date,
+    {kept},
+    max_by(CASE WHEN state_rank > 0 THEN event_type END, {order}) AS state,
+    CAST(max(state_rank) AS INT) AS state_rank,
+    max_by(CASE WHEN state_rank > 0 THEN event_time END, {order}) AS state_time,
+    min(CASE WHEN event_type = 'START' AND state_rank > 0 THEN event_time END) AS started_at,
+    max(CASE WHEN state_rank = 3 THEN event_time END) AS ended_at,
+    min(copied_at) AS first_copied_at, min_by(copy_task, copied_at) AS copy_task
+FROM ({per_event})
+GROUP BY run_id)"""  # nosec B608 - names from module constants and config; no user input
 
 
-def _greatest(a, b):
-    return b if a is None else a if b is None else max(a, b)
+def _dataset_select(direction: str, array: str, statistics: str) -> str:
+    names = resolved("d.facets", "d.name")
+    self_reference = "exists(e.outputs, o -> o.namespace = d.namespace AND o.name = d.name)" if direction == "input" else "false"
+    return f"""
+SELECT
+    e.run.runId AS run_id, '{direction}' AS direction, d.namespace AS dataset_namespace, d.name AS dataset_name,
+    object_date, product, environment, copied_at, copy_task, event_time, e.job.name AS job_name,
+    {names["catalog"]} AS catalog, {names["namespace"]} AS namespace, {names["table"]} AS table_name,
+    nullif(d.facets.storage.storageLayer, '') AS storage_layer, nullif(d.facets.storage.fileFormat, '') AS file_format,
+    nullif(d.facets.version.datasetVersion, '') AS snapshot_id,
+    d.{statistics}.rowCount AS row_count, d.{statistics}.fileCount AS file_count, d.{statistics}.size AS size_bytes,
+    nullif(array_join(filter(transform(d.facets.schema.fields, f -> f.name), n -> n IS NOT NULL AND n <> ''), ','), '') AS field_names,
+    {self_reference} AS self_reference
+FROM {{events}} LATERAL VIEW explode({array}) x AS d
+WHERE d.namespace IS NOT NULL AND d.namespace <> '' AND d.name IS NOT NULL AND d.name <> ''"""  # nosec B608 - names from module constants and config; no user input
 
 
-def combine_runs(stored: Mapping, incoming: Mapping) -> dict:
-    """Two rows of one run as one (LR-9 to LR-11, the same rules as the MERGE)."""
-    result = {name: (stored.get(name) if stored.get(name) is not None else incoming.get(name)) for name, _ in SILVER_COLUMNS[RUN_TABLE]}
-    winner = incoming if _state_key(incoming) > _state_key(stored) else stored
-    for name in RUN_STATE_COLUMNS:
-        result[name] = winner.get(name)
-    result["state_rank"] = result["state_rank"] or 0
-    result["started_at"] = _least(stored.get("started_at"), incoming.get("started_at"))
-    result["ended_at"] = _greatest(stored.get("ended_at"), incoming.get("ended_at"))
-    result["duration_seconds"] = duration_seconds(result["started_at"], result["ended_at"])
-    for name in WRITE_ONCE_COLUMNS:
-        result[name] = _least(stored.get(name), incoming.get(name))
-    return result
+DATASET_VALUES = ("job_name", "catalog", "namespace", "table_name", "storage_layer", "file_format", "snapshot_id", "row_count", "file_count", "size_bytes", "field_names")
 
 
-# --- Datasets (LR-13 to LR-15) ----------------------------------------------------------
+def dataset_rows_sql(events_view: str) -> str:
+    """``lineage_dataset``: one row per run, direction and dataset of the batch (LR-13 to LR-15)."""
+    rows = " UNION ALL ".join(
+        _dataset_select(direction, array, statistics).replace("{events}", events_view)
+        for direction, array, statistics in (("input", "e.inputs", "inputFacets.inputStatistics"), ("output", "e.outputs", "outputFacets.outputStatistics"))
+    )
+    newest = ",\n    ".join(f"max_by({name}, CASE WHEN {name} IS NOT NULL THEN event_time END) AS {name}" for name in DATASET_VALUES)
+    return f"""
+SELECT
+    run_id, direction, dataset_namespace, dataset_name, min(object_date) AS event_date, max(product) AS product, max(environment) AS environment,
+    {newest},
+    bool_or(self_reference) AS self_reference, max(event_time) AS event_time,
+    min(copied_at) AS first_copied_at, min_by(copy_task, copied_at) AS copy_task
+FROM ({rows})
+GROUP BY run_id, direction, dataset_namespace, dataset_name"""  # nosec B608 - names from module constants and config; no user input
 
 
-def resolve_storage_name(name: Any) -> tuple:
-    """``(catalog, namespace, table)`` from a storage name ``<warehouse>/<namespace>/<table>``, else ``(None, None, None)``."""
-    if not isinstance(name, str):
-        return None, None, None
-    parts = name.split("/")
-    if len(parts) != 3 or not all(parts):
-        return None, None, None
-    return parts[0], parts[1], parts[2]
+def column_rows_sql(events_view: str) -> str:
+    """``lineage_column``: one row per run, output field, input field and transformation of the batch (LR-16)."""
+    output = resolved("o.facets", "o.name")
+    match = "element_at(filter(concat(coalesce(e.inputs, array()), coalesce(e.outputs, array())), d -> d.namespace = i.namespace AND d.name = i.name), 1)"
+    source = resolved(f"{match}.facets", "i.name")
+    rows = f"""
+SELECT
+    e.run.runId AS run_id, o.namespace AS output_namespace, o.name AS output_name, f.key AS output_field,
+    i.namespace AS input_namespace, i.name AS input_name, i.field AS input_field,
+    coalesce(t.type, '') AS transformation_type, coalesce(t.subtype, '') AS transformation_subtype,
+    object_date, product, environment, copied_at, copy_task, e.job.name AS job_name,
+    {output["catalog"]} AS output_catalog, {output["namespace"]} AS output_table_namespace, {output["table"]} AS output_table,
+    {source["catalog"]} AS input_catalog, {source["namespace"]} AS input_table_namespace, {source["table"]} AS input_table,
+    nullif(t.description, '') AS transformation_description, t.masking AS masking,
+    (i.namespace = o.namespace AND i.name = o.name) AS self_reference
+FROM {events_view}
+LATERAL VIEW explode(e.outputs) xo AS o
+LATERAL VIEW explode(map_entries(o.facets.columnLineage.fields)) xf AS f
+LATERAL VIEW explode(f.value.inputFields) xi AS i
+LATERAL VIEW OUTER explode(i.transformations) xt AS t
+WHERE o.namespace <> '' AND o.name <> '' AND f.key IS NOT NULL AND f.key <> ''
+    AND i.namespace <> '' AND i.name <> '' AND i.field IS NOT NULL AND i.field <> ''"""  # nosec B608 - names from module constants and config; no user input
+    keys = ", ".join(SILVER_KEY_COLUMNS[COLUMN_TABLE])
+    values = (
+        "product",
+        "environment",
+        "job_name",
+        "output_catalog",
+        "output_table_namespace",
+        "output_table",
+        "input_catalog",
+        "input_table_namespace",
+        "input_table",
+        "transformation_description",
+        "masking",
+        "self_reference",
+    )
+    kept = ",\n    ".join(f"max({name}) AS {name}" for name in values)
+    return f"""
+SELECT
+    {keys}, min(object_date) AS event_date,
+    {kept},
+    min(copied_at) AS first_copied_at, min_by(copy_task, copied_at) AS copy_task
+FROM ({rows})
+GROUP BY {keys}"""  # nosec B608 - names from module constants and config; no user input
 
 
-def resolve_dataset(dataset: Mapping) -> tuple:
-    """``(catalog, namespace, table)`` from the ``catalog`` and ``symlinks`` facets, else the storage name (LR-13)."""
-    facets = _get(dataset, "facets")
-    catalog = _text(_get(facets, "catalog", "name"))
-    namespace = table = None
-    for identifier in _list(_get(facets, "symlinks", "identifiers")):
-        name = _text(identifier.get("name"))
-        if identifier.get("type") == "TABLE" and name and "." in name:
-            namespace, table = name.rsplit(".", 1)
-            if namespace and table:
-                break
-            namespace = table = None
-    if catalog and namespace and table:
-        return catalog, namespace, table
-    path_catalog, path_namespace, path_table = resolve_storage_name(_text(dataset.get("name")))
-    if path_table is None:
-        return None, None, None
-    return catalog or path_catalog, path_namespace, path_table
-
-
-def _identity(dataset: Mapping) -> Optional[tuple]:
-    namespace, name = _text(dataset.get("namespace")), _text(dataset.get("name"))
-    return (namespace, name) if namespace and name else None
-
-
-def dataset_rows(event: Mapping, row: Mapping) -> list:
-    """``lineage_dataset`` rows of an event's inputs and outputs (LR-13 to LR-15)."""
-    run_id = _text(_get(event, "run", "runId"))
-    if run_id is None:
-        return []
-    outputs = {_identity(d) for d in _list(event.get("outputs"))} - {None}
-    event_time = event_timestamp(event.get("eventTime"))
-    rows = []
-    for direction, datasets, statistics in (("input", event.get("inputs"), ("inputFacets", "inputStatistics")), ("output", event.get("outputs"), ("outputFacets", "outputStatistics"))):
-        for dataset in _list(datasets):
-            identity = _identity(dataset)
-            if identity is None:
-                continue
-            catalog, namespace, table = resolve_dataset(dataset)
-            stats = _get(dataset, *statistics)
-            fields = [_text(f.get("name")) for f in _list(_get(dataset, "facets", "schema", "fields"))]
-            rows.append(
-                {
-                    **_meta(row),
-                    "run_id": run_id,
-                    "direction": direction,
-                    "dataset_namespace": identity[0],
-                    "dataset_name": identity[1],
-                    "job_name": _text(_get(event, "job", "name")),
-                    "catalog": catalog,
-                    "namespace": namespace,
-                    "table_name": table,
-                    "storage_layer": _text(_get(dataset, "facets", "storage", "storageLayer")),
-                    "file_format": _text(_get(dataset, "facets", "storage", "fileFormat")),
-                    "snapshot_id": _text(_get(dataset, "facets", "version", "datasetVersion")),
-                    "row_count": to_int(_get(stats, "rowCount")),
-                    "file_count": to_int(_get(stats, "fileCount")),
-                    "size_bytes": to_int(_get(stats, "size")),
-                    "field_names": ",".join(f for f in fields if f) or None,
-                    "self_reference": direction == "input" and identity in outputs,
-                    "event_time": event_time,
-                }
-            )
-    return rows
-
-
-DATASET_VALUE_COLUMNS = tuple(name for name, _ in SILVER_COLUMNS[DATASET_TABLE] if name not in SILVER_KEY_COLUMNS[DATASET_TABLE] + WRITE_ONCE_COLUMNS + DATASET_FLAG_COLUMNS + ("loaded_at",))
-
-
-def combine_datasets(stored: Mapping, incoming: Mapping) -> dict:
-    """Two rows of one dataset key as one (LR-14, LR-15, the same rules as the MERGE)."""
-    result = dict(stored)
-    newer = stored.get("event_time") is None or (incoming.get("event_time") is not None and incoming["event_time"] > stored["event_time"])
-    first, second = (incoming, stored) if newer else (stored, incoming)
-    for name in DATASET_VALUE_COLUMNS:
-        result[name] = first.get(name) if first.get(name) is not None else second.get(name)
-    result["self_reference"] = bool(stored.get("self_reference")) or bool(incoming.get("self_reference"))
-    result["event_time"] = _greatest(stored.get("event_time"), incoming.get("event_time"))
-    for name in WRITE_ONCE_COLUMNS:
-        result[name] = _least(stored.get(name), incoming.get(name))
-    return result
-
-
-# --- Columns (LR-16) ---------------------------------------------------------------------
-
-
-def column_rows(event: Mapping, row: Mapping) -> list:
-    """``lineage_column`` rows: one per output field, input field and transformation (LR-16)."""
-    run_id = _text(_get(event, "run", "runId"))
-    if run_id is None:
-        return []
-    resolved = {}
-    for dataset in _list(event.get("inputs")) + _list(event.get("outputs")):
-        identity = _identity(dataset)
-        if identity is not None and identity not in resolved:
-            resolved[identity] = resolve_dataset(dataset)
-    rows = []
-    for output in _list(event.get("outputs")):
-        out_identity = _identity(output)
-        fields = _get(output, "facets", "columnLineage", "fields")
-        if out_identity is None or not isinstance(fields, Mapping):
-            continue
-        out_catalog, out_namespace, out_table = resolved[out_identity]
-        for output_field, spec in fields.items():
-            output_field = _text(output_field)
-            if output_field is None:
-                continue
-            for source in _list(_get(spec, "inputFields")):
-                in_identity, input_field = _identity(source), _text(source.get("field"))
-                if in_identity is None or input_field is None:
-                    continue
-                in_catalog, in_namespace, in_table = resolved.get(in_identity) or resolve_dataset({"name": in_identity[1]})
-                transformations = _list(source.get("transformations")) or [{}]
-                for transformation in transformations:
-                    rows.append(
-                        {
-                            **_meta(row),
-                            "run_id": run_id,
-                            "output_namespace": out_identity[0],
-                            "output_name": out_identity[1],
-                            "output_field": output_field,
-                            "input_namespace": in_identity[0],
-                            "input_name": in_identity[1],
-                            "input_field": input_field,
-                            "transformation_type": _text(transformation.get("type")) or "",
-                            "transformation_subtype": _text(transformation.get("subtype")) or "",
-                            "job_name": _text(_get(event, "job", "name")),
-                            "output_catalog": out_catalog,
-                            "output_table_namespace": out_namespace,
-                            "output_table": out_table,
-                            "input_catalog": in_catalog,
-                            "input_table_namespace": in_namespace,
-                            "input_table": in_table,
-                            "transformation_description": _text(transformation.get("description")),
-                            "masking": _bool(transformation.get("masking")),
-                            "self_reference": in_identity == out_identity,
-                        }
-                    )
-    return rows
-
-
-def combine_columns(stored: Mapping, incoming: Mapping) -> dict:
-    """Insert-only: the stored row stays, with the earliest copy time."""
-    result = dict(stored)
-    for name in WRITE_ONCE_COLUMNS:
-        result[name] = _least(stored.get(name), incoming.get(name))
-    return result
-
-
-# --- Per table (LR-6, LR-18, LR-20) ------------------------------------------------------
-
-BUILDERS = {
-    RUN_TABLE: lambda event, row: [r for r in (run_row(event, row),) if r is not None],
-    DATASET_TABLE: dataset_rows,
-    COLUMN_TABLE: column_rows,
-}
-COMBINERS = {RUN_TABLE: combine_runs, DATASET_TABLE: combine_datasets, COLUMN_TABLE: combine_columns}
-
-
-def complete(row: Mapping, table: str) -> bool:
-    """A silver row has its key and ``event_date`` (LR-17, LR-19)."""
-    return all(row.get(name) is not None for name in SILVER_KEY_COLUMNS[table]) and row.get("event_date") is not None
-
-
-def silver_rows(table: str, bronze_rows: Iterable[Mapping]) -> tuple:
-    """Parse bronze rows into one table's silver rows, reduced per key; returns (rows, skipped).
-
-    A bronze row with a ``parse_error``, an unreadable payload, or no complete silver row is
-    skipped and counted (LR-6).
-    """
-    build, combine, keys = BUILDERS[table], COMBINERS[table], SILVER_KEY_COLUMNS[table]
-    chosen: dict = {}
-    skipped = 0
-    for bronze in bronze_rows:
-        event = parse_event(bronze.get("payload")) if not bronze.get("parse_error") else None
-        built = [r for r in build(event, bronze) if complete(r, table)] if event is not None else []
-        if event is None or (table == RUN_TABLE and not built):
-            skipped += 1
-            continue
-        for row in built:
-            key = tuple(row[name] for name in keys)
-            chosen[key] = combine(chosen[key], row) if key in chosen else row
-    return list(chosen.values()), skipped
+SILVER_SQL = {RUN_TABLE: run_rows_sql, DATASET_TABLE: dataset_rows_sql, COLUMN_TABLE: column_rows_sql}
 
 
 # --- Gold: latest lineage per table and per column (LR-24 to LR-28) ----------------------

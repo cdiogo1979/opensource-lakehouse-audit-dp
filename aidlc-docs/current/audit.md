@@ -75,3 +75,13 @@ The complete audit history through intent `20261130-airflow-job-audit` is preser
 **Email**: cdiogo@gmail.com
 
 ---
+
+## DataFrame-only rewrite, no counts, column lineage
+**Timestamp**: 2026-12-02T19:45:00Z
+**User Input**: "colecting to pandas and then creating a dataframe is not the desired process, also it should be read as rdd , stick to dataframe" / (scope) "All audit silvers + TPC-H", "Spark built-ins, UDFs if needed (Recommended)" / "openlineage should be able to pick column lineage , check why that is not the case" / "go with option 1 and finish the rewrite" / "doing counts on dataframes being processed , is highly inificnent (spark is lazy and cause the execution to be done multiple times). Check where you are doing that . for elt jobs dont care about number of rows read and written , wither they are part of spark metrics/table hostory or they should not be calculated"
+**AI Response**: "All four silver jobs rewritten DataFrame-only (lineage in Spark SQL; starrocks, polaris, airflow with their Python rules as UDFs); counts, collects and caches removed from silver, gold and reset; tests/spark added (runtime image). Platform: OpenLineage column lineage extension (opensource-lakehouse-infra PR #10). TPC-H silver follows in the sample product."
+**Context**: CONSTRUCTION - Build and Test changes.
+**User**: cdiogo1979
+**Email**: cdiogo@gmail.com
+
+---

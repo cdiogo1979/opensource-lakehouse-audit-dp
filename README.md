@@ -510,8 +510,8 @@ There is one platform bucket, so every environment (prod, uat and dev) reads the
 - **First deployment**: after the platform intent, run `audit-uat-lineage_deploy` (then `audit-main-...`) to create bronze; `lineage_audit` then runs hourly and the views are deployed with the bundle. In dev (Jupyter): `deploy/deploy_bronze_tables.py`, `bronze/bronze_ingestion.py`, `silver/silver_processing.py`.
 - **Operations**: a failed silver table doesn't stop the others, but fails the task (it retries once); missed runs are caught up for gaps up to the bucket's 30 days (the file stream accepts files up to 31 days old); to reprocess a silver table, delete only its checkpoint `<checkpoint_path>/lineage/<silver table>`; to re-read the bucket, delete `<checkpoint_path>/lineage/lineage_openlineage_event_s3_brz` (bronze then holds the files twice, which silver absorbs).
 - **Limits**:
-  - **Sources Spark doesn't report**: a DataFrame made from collected rows (`createDataFrame`: rows from an API, a JDBC read collected first, pandas) has no input, and a `foreachBatch` `MERGE` reports only its target table as input. Such a target is marked `self_reference` and left out of the gold edges. Today every TPC-H and audit silver job uses this pattern, so the gold edges stay empty until jobs read their sources as tables; Polaris scan reports still show the tables a run read.
-  - A dataset value that only an older event carries can depend on arrival order (the final event normally carries them all).
+  - **Sources Spark doesn't report**: a DataFrame made from collected rows (`createDataFrame`: rows from an API, a JDBC read collected first, pandas) has no input: the starrocks, polaris and airflow bronze pulls (rows fetched from StarRocks) have no upstream. The silver jobs keep each micro-batch a DataFrame, and the platform's OpenLineage extension gives their writes column lineage from bronze (also through the Python UDFs, as `TRANSFORMATION` from every column the UDF reads). A `MERGE` target that is also read as input is still marked `self_reference` and left out of the gold edges.
+  - The datasets of a run take, per field, the newest event's value that isn't empty.
   - The file stream lists the whole bucket each run (about 30 days of files).
 
 ### Fresh load of a subproject (`<project>_reset`)
@@ -522,6 +522,10 @@ Every subproject has a manual, irreversible workflow `<project>_reset` (`ops/ops
 - **What is reloaded**: `starrocks` only the AuditLoader's 7 days, `polaris` and `lineage` 30 days, `airflow` everything (Airflow keeps its rows). Older rows are gone for good.
 
 **`copy_task`**: every bronze row records the task that copied it: in Airflow `<dag_id>.<task_id>` (for example `audit-uat-lineage_audit.lineage_audit_brz_load`, from the platform's `LAKEHOUSE_JOB_NAME`), in Jupyter `jupyter.<notebook>`; rows loaded before 2026-12-02 say `bronze_ingestion`.
+
+### Silver jobs: DataFrames only
+
+Every silver job keeps its micro-batch a DataFrame: nothing is collected to the driver (`collect`, `toPandas`, `toLocalIterator`), no RDDs, no `createDataFrame` from local rows, and nothing counted (Spark's metrics and the tables' history hold row counts). Logic only Python expresses (StarRocks SQL masking, secret redaction, Airflow DAG parsing, SQL credential redaction for lineage) runs as Python UDFs in the plan (`notebooks/common/spark_frames.py`); Spark's Python workers import `notebooks` through `PYTHONPATH` in Airflow and `job_runtime.ship_package` in Jupyter. Micro-batches aren't cached: a cached batch hides its bronze table from OpenLineage's input list. `scripts/verify/spark-tests.sh` runs `tests/spark/` (the silver DataFrames on real Spark, equal to the Python rules) in the platform's Spark runtime image; CI and the local venv skip them (no PySpark).
 
 ## How-to
 
