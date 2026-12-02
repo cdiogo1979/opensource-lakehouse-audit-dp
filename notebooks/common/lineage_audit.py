@@ -199,27 +199,34 @@ REDACT_UDF = "lineage_redact_sql"
 _STATS = "struct<rowCount:bigint,size:bigint,fileCount:bigint>"
 _TRANSFORMATION = "struct<type:string,subtype:string,description:string,masking:boolean>"
 _INPUT_FIELD = f"struct<namespace:string,name:string,field:string,transformations:array<{_TRANSFORMATION}>>"
+_NAMES = "catalog:struct<name:string>,symlinks:struct<identifiers:array<struct<namespace:string,name:string,type:string>>>"
+_COLUMN_LINEAGE = f"columnLineage:struct<fields:map<string,struct<inputFields:array<{_INPUT_FIELD}>>>>"
+# Datasets as each silver table reads them: column lineage (by far the largest facet) only where used.
 _DATASET = (
-    "struct<namespace:string,name:string,facets:struct<"
-    "catalog:struct<name:string>,"
-    "symlinks:struct<identifiers:array<struct<namespace:string,name:string,type:string>>>,"
+    f"struct<namespace:string,name:string,facets:struct<{_NAMES},"
     "storage:struct<storageLayer:string,fileFormat:string>,"
     "version:struct<datasetVersion:string>,"
-    "schema:struct<fields:array<struct<name:string>>>,"
-    f"columnLineage:struct<fields:map<string,struct<inputFields:array<{_INPUT_FIELD}>>>>>,"
+    "schema:struct<fields:array<struct<name:string>>>>,"
     f"inputFacets:struct<inputStatistics:{_STATS}>,outputFacets:struct<outputStatistics:{_STATS}>>"
 )
+_DATASET_NAMES = f"struct<namespace:string,name:string,facets:struct<{_NAMES}>>"
+_DATASET_LINEAGE = f"struct<namespace:string,name:string,facets:struct<{_NAMES},{_COLUMN_LINEAGE}>>"
 _JOB_REF = "struct<run:struct<runId:string>,job:struct<namespace:string,name:string>>"
-EVENT_SCHEMA = (
+_EVENT = (
     "struct<eventTime:string,eventType:string,"
     "run:struct<runId:string,facets:struct<"
     f"parent:struct<run:struct<runId:string>,job:struct<namespace:string,name:string>,root:{_JOB_REF}>,"
     "spark_applicationDetails:struct<applicationId:string,appName:string,userName:string>,"
     "processing_engine:struct<version:string,openlineageAdapterVersion:string>>>,"
     "job:struct<namespace:string,name:string,facets:struct<"
-    "jobType:struct<jobType:string,processingType:string>,sql:struct<query:string>>>,"
-    f"inputs:array<{_DATASET}>,outputs:array<{_DATASET}>>"
+    "jobType:struct<jobType:string,processingType:string>,sql:struct<query:string>>>{datasets}>"
 )
+EVENT_SCHEMA = _EVENT.format(datasets=f",inputs:array<{_DATASET}>,outputs:array<{_DATASET}>")
+SILVER_SCHEMA = {
+    RUN_TABLE: _EVENT.format(datasets=""),
+    DATASET_TABLE: EVENT_SCHEMA,
+    COLUMN_TABLE: _EVENT.format(datasets=f",inputs:array<{_DATASET_NAMES}>,outputs:array<{_DATASET_LINEAGE}>"),
+}
 
 
 def redact_sql(sql: Any) -> Optional[str]:
@@ -238,12 +245,16 @@ def sql_text(value: str) -> str:
     return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
-def events_sql(view: str) -> str:
-    """The parsed events of a bronze view: bronze fields, the event struct ``e`` and ``event_time`` (LR-6)."""
+def events_sql(view: str, schema: str = EVENT_SCHEMA) -> str:
+    """The parsed events of a bronze view: bronze fields, the event struct ``e`` and ``event_time`` (LR-6).
+
+    ``schema`` is the silver table's own (``SILVER_SCHEMA``): Spark parses only the fields that
+    table reads, so a run or dataset row never holds an event's column lineage.
+    """
     return (
         "SELECT object_date, product, environment, root_run_id, copied_at, copy_task, e, "  # nosec B608 - names from module constants and config; no user input
         "try_cast(e.eventTime AS TIMESTAMP) AS event_time "
-        f"FROM (SELECT *, from_json(payload, {sql_text(EVENT_SCHEMA)}) AS e FROM {view} WHERE parse_error IS NULL) "
+        f"FROM (SELECT *, from_json(payload, {sql_text(schema)}) AS e FROM {view} WHERE parse_error IS NULL) "
         "WHERE e.run.runId IS NOT NULL AND e.run.runId <> '' AND object_date IS NOT NULL"
     )
 
@@ -373,16 +384,28 @@ GROUP BY run_id, direction, dataset_namespace, dataset_name"""  # nosec B608 - n
 def column_rows_sql(events_view: str) -> str:
     """``lineage_column``: one row per run, output field, input field and transformation of the batch (LR-16)."""
     output = resolved("o.facets", "o.name")
-    match = "element_at(filter(concat(coalesce(e.inputs, array()), coalesce(e.outputs, array())), d -> d.namespace = i.namespace AND d.name = i.name), 1)"
-    source = resolved(f"{match}.facets", "i.name")
-    rows = f"""
+    names = "d -> named_struct('namespace', d.namespace, 'name', d.name, 'facets', named_struct('catalog', d.facets.catalog, 'symlinks', d.facets.symlinks))"
+    # Each dataset of a run is resolved once and joined to the column rows: an event can list
+    # thousands of datasets and input fields, so a per-row search would grow with their product.
+    dataset_names = f"""
+SELECT run_id, namespace, name, max(catalog) AS catalog, max(table_namespace) AS table_namespace, max(table_name) AS table_name
+FROM (
+    SELECT e.run.runId AS run_id, d.namespace AS namespace, d.name AS name,
+        {{catalog}} AS catalog, {{namespace}} AS table_namespace, {{table}} AS table_name
+    FROM {events_view}
+    LATERAL VIEW explode(concat(transform(coalesce(e.inputs, array()), {names}), transform(coalesce(e.outputs, array()), {names}))) xd AS d
+)
+GROUP BY run_id, namespace, name"""  # nosec B608 - names from module constants and config; no user input
+    known = resolved("d.facets", "d.name")
+    dataset_names = dataset_names.replace("{catalog}", known["catalog"]).replace("{namespace}", known["namespace"]).replace("{table}", known["table"])
+    by_path = resolved("CAST(NULL AS STRUCT<catalog: STRUCT<name: STRING>, symlinks: STRUCT<identifiers: ARRAY<STRUCT<namespace: STRING, name: STRING, type: STRING>>>>)", "c.input_name")
+    columns = f"""
 SELECT
     e.run.runId AS run_id, o.namespace AS output_namespace, o.name AS output_name, f.key AS output_field,
     i.namespace AS input_namespace, i.name AS input_name, i.field AS input_field,
     coalesce(t.type, '') AS transformation_type, coalesce(t.subtype, '') AS transformation_subtype,
     object_date, product, environment, copied_at, copy_task, e.job.name AS job_name,
     {output["catalog"]} AS output_catalog, {output["namespace"]} AS output_table_namespace, {output["table"]} AS output_table,
-    {source["catalog"]} AS input_catalog, {source["namespace"]} AS input_table_namespace, {source["table"]} AS input_table,
     nullif(t.description, '') AS transformation_description, t.masking AS masking,
     (i.namespace = o.namespace AND i.name = o.name) AS self_reference
 FROM {events_view}
@@ -392,6 +415,13 @@ LATERAL VIEW explode(f.value.inputFields) xi AS i
 LATERAL VIEW OUTER explode(i.transformations) xt AS t
 WHERE o.namespace <> '' AND o.name <> '' AND f.key IS NOT NULL AND f.key <> ''
     AND i.namespace <> '' AND i.name <> '' AND i.field IS NOT NULL AND i.field <> ''"""  # nosec B608 - names from module constants and config; no user input
+    rows = f"""
+SELECT c.*,
+    CASE WHEN n.name IS NOT NULL THEN n.catalog ELSE {by_path["catalog"]} END AS input_catalog,
+    CASE WHEN n.name IS NOT NULL THEN n.table_namespace ELSE {by_path["namespace"]} END AS input_table_namespace,
+    CASE WHEN n.name IS NOT NULL THEN n.table_name ELSE {by_path["table"]} END AS input_table
+FROM ({columns}) c
+LEFT JOIN ({dataset_names}) n ON n.run_id = c.run_id AND n.namespace = c.input_namespace AND n.name = c.input_name"""  # nosec B608 - names from module constants and config; no user input
     keys = ", ".join(SILVER_KEY_COLUMNS[COLUMN_TABLE])
     values = (
         "product",

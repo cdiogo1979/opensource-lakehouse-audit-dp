@@ -75,6 +75,7 @@ from notebooks.common.lineage_audit import (
     SILVER_COLUMNS,
     SILVER_KEY_COLUMNS,
     REDACT_UDF,
+    SILVER_SCHEMA,
     SILVER_SQL,
     SILVER_TABLES,
     WRITE_ONCE_COLUMNS,
@@ -215,7 +216,7 @@ def merge_batch(batch, config, table: str, loaded_at: datetime) -> None:
     session = batch.sparkSession
     register_udfs(session)
     batch.createOrReplaceTempView("lineage_batch")
-    events = session.sql(events_sql("lineage_batch"))
+    events = session.sql(events_sql("lineage_batch", SILVER_SCHEMA[table]))
     events.createOrReplaceTempView("lineage_events")
     rows = session.sql(SILVER_SQL[table]("lineage_events")).selectExpr(
         *[f"`{name}`" if name != "loaded_at" else f"TIMESTAMP '{loaded_at.strftime('%Y-%m-%d %H:%M:%S.%f')}' AS loaded_at" for name, _ in SILVER_COLUMNS[table]]
