@@ -513,3 +513,8 @@ def iter_sources(names: Optional[list] = None) -> Iterator[Source]:
     for source in SOURCES:
         if names is None or source.name in names:
             yield source
+
+
+def silver_row(source_name: str, row: Any) -> dict:
+    """One bronze row (Spark ``Row`` or mapping) of a source as its silver row (the silver UDF body)."""
+    return enrich(SOURCES_BY_NAME[source_name], row)

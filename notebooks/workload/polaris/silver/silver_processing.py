@@ -18,8 +18,8 @@
 #
 # Changes come from Spark Structured Streaming on each bronze Iceberg table
 # (`trigger(availableNow=True)`), remembered in the checkpoints
-# `<checkpoint_path>/polaris/<silver table>`. Each micro-batch is read on the driver in
-# chunks of at most 20000 rows, enriched with `notebooks/common/polaris_audit.py`,
+# `<checkpoint_path>/polaris/<silver table>`. Each micro-batch stays a DataFrame (nothing is
+# collected to the driver): it is enriched with `notebooks/common/polaris_audit.py` as a Python UDF,
 # deduplicated by id (bronze holds some rows twice, from the bronze task's lookback) and
 # merged **insert-only**: silver rows are never updated or deleted, so retries, replays and
 # a lost checkpoint never create duplicates. The first run creates the silver tables,
@@ -56,8 +56,11 @@ import json
 import logging
 from datetime import datetime, timezone
 
-from notebooks.common.audit_sql import as_tuple, chunked, ddl_columns, deduplicate
-from notebooks.common.polaris_audit import SILVER_COLUMNS, SILVER_KEY_COLUMNS, SOURCES, bronze_columns, enrich
+from functools import partial
+
+from notebooks.common.audit_sql import ddl_columns
+from notebooks.common.polaris_audit import SILVER_COLUMNS, SILVER_KEY_COLUMNS, SOURCES, bronze_columns, silver_row
+from notebooks.common.spark_frames import enrich, first_per_key, merge, with_loaded_at
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s - %(message)s")
 logger = logging.getLogger(__name__)
@@ -72,7 +75,6 @@ logger = logging.getLogger(__name__)
 # %%
 PROJECT = "polaris"
 CHECKPOINT_SCHEME = "s3ckpt://"
-CHUNK_SIZE = 20_000
 
 
 def qualified_table(config, table: str) -> str:
@@ -141,31 +143,24 @@ def merge_sql(target: str, view: str, keys) -> str:
 # %% [markdown]
 # ## Micro-batches
 #
-# A micro-batch is read on the driver in chunks (no Python UDFs: in Jupyter, Spark's Python
-# workers don't have this repository on their import path). Each chunk is enriched,
-# deduplicated and merged; an id seen in an earlier chunk is skipped by the merge.
+# A micro-batch stays a DataFrame: each bronze row is enriched by the shared Polaris rules as a
+# Python UDF (`polaris_audit.silver_row`), one row per id is kept (the earliest copy), and the
+# rows are merged from a temporary view; an id already in silver is skipped by the merge.
 
 
 # %%
-def merge_chunk(session, config, source, rows: list, loaded_at: datetime) -> int:
-    """Enrich, deduplicate and merge one chunk of bronze rows; returns the rows merged."""
+def silver_frame(batch, source, loaded_at: datetime):
+    """The silver rows of one micro-batch DataFrame (nothing is collected)."""
+    names = [name for name, _ in bronze_columns(source)]
     columns, keys = SILVER_COLUMNS[source.name], SILVER_KEY_COLUMNS[source.name]
-    enriched = deduplicate((enrich(source, row) for row in rows), keys, "first_copied_at")
-    if not enriched:
-        return 0
-    for row in enriched:
-        row["loaded_at"] = loaded_at
+    rows = enrich(batch.select(*names), names, partial(silver_row, source.name), columns)
+    return with_loaded_at(first_per_key(rows, keys, ["first_copied_at ASC NULLS LAST"]), columns, loaded_at)
+
+
+def merge_batch(batch, config, source, loaded_at: datetime) -> None:
+    """Enrich and merge one micro-batch (no counts: one pass)."""
     view = f"{source.silver_table}_updates"
-    session.createDataFrame([as_tuple(row, columns) for row in enriched], ddl_columns(columns)).createOrReplaceTempView(view)
-    session.sql(merge_sql(qualified_table(config, source.silver_table), view, keys))
-    return len(enriched)
-
-
-def merge_batch_rows(session, config, source, rows, counts: dict, loaded_at: datetime, size: int = CHUNK_SIZE) -> None:
-    """Enrich and merge every row of one micro-batch, adding to ``counts``."""
-    for chunk in chunked(rows, size):
-        counts["rows_read"] += len(chunk)
-        counts["rows_merged"] += merge_chunk(session, config, source, chunk, loaded_at)
+    merge(silver_frame(batch, source, loaded_at), view, merge_sql(qualified_table(config, source.silver_table), view, SILVER_KEY_COLUMNS[source.name]))
 
 
 # %% [markdown]
@@ -178,16 +173,14 @@ def merge_batch_rows(session, config, source, rows, counts: dict, loaded_at: dat
 # %%
 def run_stream(spark, config, source, checkpoint: str) -> dict:
     """Stream one source's new bronze rows into silver; returns its counts."""
-    counts = {"batches": 0, "rows_read": 0, "rows_merged": 0}
-    columns = [name for name, _ in bronze_columns(source)]
+    counts = {"batches": 0}
 
-    def merge_batch(batch, batch_id):
+    def on_batch(batch, batch_id):
         counts["batches"] += 1
-        loaded_at = datetime.now(timezone.utc).replace(tzinfo=None)
-        merge_batch_rows(batch.sparkSession, config, source, batch.select(*columns).toLocalIterator(), counts, loaded_at)
+        merge_batch(batch, config, source, datetime.now(timezone.utc).replace(tzinfo=None))
 
-    stream = spark.readStream.format("iceberg").load(qualified_table(config, source.bronze_table))
-    query = stream.writeStream.foreachBatch(merge_batch).option("checkpointLocation", checkpoint).trigger(availableNow=True).start()
+    stream = spark.readStream.format("iceberg").option("streaming-skip-delete-snapshots", "true").load(qualified_table(config, source.bronze_table))
+    query = stream.writeStream.foreachBatch(on_batch).option("checkpointLocation", checkpoint).trigger(availableNow=True).start()
     query.awaitTermination()
     return counts
 

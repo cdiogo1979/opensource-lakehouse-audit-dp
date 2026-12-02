@@ -19,8 +19,8 @@
 # Changes come from Spark Structured Streaming on each bronze Iceberg table
 # (`trigger(availableNow=True)`), remembered in the checkpoints
 # `<checkpoint_path>/airflow/<source>` (both task sources feed `airflow_task_attempt`). Each
-# micro-batch is read on the driver in chunks of at most 20000 rows, enriched with
-# `notebooks/common/airflow_audit.py`, reduced to one row per key and merged:
+# micro-batch stays a DataFrame (nothing is collected to the driver): it is enriched with
+# `notebooks/common/airflow_audit.py` as a Python UDF, reduced to one row per key and merged:
 #
 # - runs and tries are **upserted** on their natural key, replacing a row only with a
 #   newer `updated_at`; `event_date` (the partition) and `first_copied_at` are never
@@ -62,6 +62,8 @@ import json
 import logging
 from datetime import datetime, timezone
 
+from functools import partial
+
 from notebooks.common.airflow_audit import (
     SILVER_COLUMNS,
     SILVER_KEY_COLUMNS,
@@ -69,12 +71,10 @@ from notebooks.common.airflow_audit import (
     UPSERT_TABLES,
     WRITE_ONCE_COLUMNS,
     bronze_columns,
-    complete,
-    enrich,
-    first_per_key,
-    latest_per_key,
+    silver_row,
 )
-from notebooks.common.audit_sql import as_tuple, chunked, ddl_columns
+from notebooks.common.audit_sql import ddl_columns
+from notebooks.common.spark_frames import enrich, first_per_key, merge, with_loaded_at
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s - %(message)s")
 logger = logging.getLogger(__name__)
@@ -89,7 +89,6 @@ logger = logging.getLogger(__name__)
 # %%
 PROJECT = "airflow"
 CHECKPOINT_SCHEME = "s3ckpt://"
-CHUNK_SIZE = 20_000
 
 
 def qualified_table(config, table: str) -> str:
@@ -171,44 +170,27 @@ def merge_sql(target: str, view: str, table: str) -> str:
 # %% [markdown]
 # ## Micro-batches
 #
-# A micro-batch is read on the driver in chunks (no Python UDFs: in Jupyter, Spark's Python
-# workers don't have this repository on their import path). Each chunk is enriched, reduced
-# to one row per key (the latest version; the first log row) and merged.
+# A micro-batch stays a DataFrame: each bronze row is enriched by the shared Airflow rules as a
+# Python UDF (`airflow_audit.silver_row`; rows without key or `event_date` are dropped and
+# counted), one row per key is kept (runs and tries: the latest `updated_at`; the log: the
+# earliest copy), and the rows are merged from a temporary view.
 
 
 # %%
-def prepare_rows(source, rows: list) -> tuple:
-    """Enrich a chunk, drop rows without key or ``event_date``, keep one per key; returns (rows, skipped)."""
+def silver_frame(batch, source, loaded_at: datetime):
+    """The silver rows of one micro-batch DataFrame (nothing is collected)."""
+    names = [name for name, _ in bronze_columns(source)]
     table = source.silver_table
-    enriched = [enrich(source, row) for row in rows]
-    usable = [row for row in enriched if complete(row, table)]
-    keys = SILVER_KEY_COLUMNS[table]
-    unique = latest_per_key(usable, keys) if table in UPSERT_TABLES else first_per_key(usable, keys)
-    return unique, len(enriched) - len(usable)
+    columns, keys = SILVER_COLUMNS[table], SILVER_KEY_COLUMNS[table]
+    rows = enrich(batch.select(*names), names, partial(silver_row, source.name), columns)
+    order = ["updated_at DESC NULLS LAST", "first_copied_at DESC NULLS LAST"] if table in UPSERT_TABLES else ["first_copied_at ASC NULLS LAST"]
+    return with_loaded_at(first_per_key(rows, keys, order), columns, loaded_at)
 
 
-def merge_chunk(session, config, source, rows: list, loaded_at: datetime) -> tuple:
-    """Enrich, reduce and merge one chunk of bronze rows; returns (rows merged, rows skipped)."""
-    table = source.silver_table
-    unique, skipped = prepare_rows(source, rows)
-    if not unique:
-        return 0, skipped
-    for row in unique:
-        row["loaded_at"] = loaded_at
+def merge_batch(batch, config, source, loaded_at: datetime) -> None:
+    """Enrich and merge one micro-batch (no counts: one pass)."""
     view = f"{source.name}_updates"
-    columns = SILVER_COLUMNS[table]
-    session.createDataFrame([as_tuple(row, columns) for row in unique], ddl_columns(columns)).createOrReplaceTempView(view)
-    session.sql(merge_sql(qualified_table(config, table), view, table))
-    return len(unique), skipped
-
-
-def merge_batch_rows(session, config, source, rows, counts: dict, loaded_at: datetime, size: int = CHUNK_SIZE) -> None:
-    """Enrich and merge every row of one micro-batch, adding to ``counts``."""
-    for chunk in chunked(rows, size):
-        counts["rows_read"] += len(chunk)
-        merged, skipped = merge_chunk(session, config, source, chunk, loaded_at)
-        counts["rows_merged"] += merged
-        counts["rows_skipped"] += skipped
+    merge(silver_frame(batch, source, loaded_at), view, merge_sql(qualified_table(config, source.silver_table), view, source.silver_table))
 
 
 # %% [markdown]
@@ -221,16 +203,14 @@ def merge_batch_rows(session, config, source, rows, counts: dict, loaded_at: dat
 # %%
 def run_stream(spark, config, source, checkpoint: str) -> dict:
     """Stream one source's new bronze rows into silver; returns its counts."""
-    counts = {"batches": 0, "rows_read": 0, "rows_merged": 0, "rows_skipped": 0}
-    columns = [name for name, _ in bronze_columns(source)]
+    counts = {"batches": 0}
 
-    def merge_batch(batch, batch_id):
+    def on_batch(batch, batch_id):
         counts["batches"] += 1
-        loaded_at = datetime.now(timezone.utc).replace(tzinfo=None)
-        merge_batch_rows(batch.sparkSession, config, source, batch.select(*columns).toLocalIterator(), counts, loaded_at)
+        merge_batch(batch, config, source, datetime.now(timezone.utc).replace(tzinfo=None))
 
-    stream = spark.readStream.format("iceberg").load(qualified_table(config, source.bronze_table))
-    query = stream.writeStream.foreachBatch(merge_batch).option("checkpointLocation", checkpoint).trigger(availableNow=True).start()
+    stream = spark.readStream.format("iceberg").option("streaming-skip-delete-snapshots", "true").load(qualified_table(config, source.bronze_table))
+    query = stream.writeStream.foreachBatch(on_batch).option("checkpointLocation", checkpoint).trigger(availableNow=True).start()
     query.awaitTermination()
     return counts
 

@@ -6,13 +6,37 @@ owns its configuration: every key of ``configs/<env>.yml`` reaches the job.
 """
 
 import os
+import re
 import sys
+import tempfile
+import zipfile
+from pathlib import Path
 from typing import Any
 
 from .cli import parse_args
 from .config_loader import SUPPORTED_ENVIRONMENTS, EnvironmentConfig, load_environment_config
 
 JUPYTER_DEFAULT_ENVIRONMENT = "dev"
+_JOB_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,249}")
+
+
+def copy_task(notebook: str, environ: Any = None) -> str:
+    """The name a job records as ``copy_task``: the Airflow task, or the notebook in Jupyter.
+
+    In Airflow the platform sets ``LAKEHOUSE_JOB_NAME`` to ``<dag_id>.<task_id>`` for each task
+    (for example ``audit-uat-lineage_audit.lineage_audit_brz_load``); in Jupyter it is
+    ``jupyter.<notebook>``; elsewhere, or with an unexpected value, the notebook name.
+
+    Args:
+        notebook: The notebook's name, for example ``bronze_ingestion``.
+        environ: Optional mapping instead of ``os.environ``.
+    """
+    value = (os.environ if environ is None else environ).get("LAKEHOUSE_JOB_NAME")
+    if isinstance(value, str) and _JOB_NAME.fullmatch(value):
+        return value
+    if "ipykernel" in sys.modules:
+        return f"jupyter.{notebook}"
+    return notebook
 
 
 def jupyter_environment(environ: Any = None) -> str:
@@ -65,4 +89,28 @@ def start_spark_job(app_name: str, argv: Any = None) -> tuple[Any, EnvironmentCo
 
     from lakehouse_spark import create_spark_session
 
-    return create_spark_session(f"{environment}-{app_name}", catalog), config
+    spark = create_spark_session(f"{environment}-{app_name}", catalog)
+    ship_package(spark)
+    return spark, config
+
+
+PACKAGE_ROOT = Path(__file__).resolve().parents[2]
+
+
+def package_archive(root: Path = PACKAGE_ROOT) -> Path:
+    """A zip of this repository's ``notebooks`` package (Python files only), in a temporary folder."""
+    folder = Path(tempfile.mkdtemp(prefix="lakehouse-package-"))
+    archive = folder / "notebooks.zip"
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as bundle:
+        for path in sorted((root / "notebooks").rglob("*.py")):
+            bundle.write(path, path.relative_to(root).as_posix())
+    return archive
+
+
+def ship_package(spark: Any, root: Path = PACKAGE_ROOT) -> None:
+    """Make ``notebooks`` importable by Spark's Python workers, for the jobs' Python UDFs.
+
+    In Airflow the bundle is already on ``PYTHONPATH``; in Jupyter the workers don't see the
+    clone, so the package is shipped with ``addPyFile``.
+    """
+    spark.sparkContext.addPyFile(str(package_archive(root)))

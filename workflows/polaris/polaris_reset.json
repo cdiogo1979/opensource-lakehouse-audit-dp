@@ -1,0 +1,17 @@
+{
+  "apiVersion": "lakehouse.local/workflow/v1",
+  "name": "polaris_reset",
+  "description": "Manual and irreversible: empties every polaris audit table (bronze, silver) and deletes its checkpoints, so the next polaris_audit run reloads what the source still holds (Polaris keeps its audit rows 30 days, so older rows are lost). Runs only when the trigger form's task_args field is {\"polaris_reset_tables\": {\"confirm\": \"<environment>\"}}.",
+  "schedule": null,
+  "tags": [
+    "polaris",
+    "audit",
+    "ops"
+  ],
+  "tasks": [
+    {
+      "name": "polaris_reset_tables",
+      "entrypoint": "ops/ops_reset_tables.py"
+    }
+  ]
+}

@@ -15,7 +15,7 @@
 # on every state change, so a run is pulled again each time it changes; `dttm_ms` for the
 # audit log. The first run takes everything the view holds. Rows are read in chunks of 20000
 # and appended as `<id>`, `event_time` (UTC, from the change time), `payload` (the view row as
-# canonical JSON), `copied_at` and `copy_task = 'bronze_ingestion'`. A row without an id or
+# canonical JSON), `copied_at` and `copy_task` (the Airflow task `<dag_id>.<task_id>`, or `jupyter.bronze_ingestion`). A row without an id or
 # time is skipped and counted. Bronze keeps every version pulled; silver keeps the latest. If
 # one source fails, the others still run, and the run then fails. Logs one JSON record per
 # source and a summary.
@@ -59,6 +59,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 
 from notebooks.common.audit_sql import chunked, ddl_columns, utc_naive
+from notebooks.common.job_runtime import copy_task
 from notebooks.common.airflow_audit import SOURCES, bronze_columns, source_to_bronze, source_view, utc_to_ms
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s - %(message)s")
@@ -171,8 +172,9 @@ def ingest_source(spark, config, connection, source, lookback_minutes: int, now:
     view = source_view(config, source)
     sql, parameters = pull_query(view, source.ms_column, None if since is None else utc_to_ms(since))
     counts = {"source": source.name, "view": view, "table": qualified_table(config, source.bronze_table), "rows": 0, "skipped": 0, "chunks": 0, "first_event": None, "last_event": None}
+    task = copy_task(LOADER)
     for chunk in chunked(fetch_rows(connection, sql, parameters, size), size):
-        converted = [source_to_bronze(row, source, now, LOADER) for row in chunk]
+        converted = [source_to_bronze(row, source, now, task) for row in chunk]
         rows = [row for row in converted if row is not None]
         counts["skipped"] += len(converted) - len(rows)
         if not rows:

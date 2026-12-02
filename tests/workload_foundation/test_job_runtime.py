@@ -19,6 +19,7 @@ def platform(monkeypatch):
     module = types.ModuleType("lakehouse_spark")
     module.create_spark_session = lambda app_name, catalog: calls.append((app_name, catalog)) or "spark"
     monkeypatch.setitem(sys.modules, "lakehouse_spark", module)
+    monkeypatch.setattr(job_runtime, "ship_package", lambda spark: None)  # tested on its own below
     monkeypatch.delenv("LAKEHOUSE_PRODUCT", raising=False)
     monkeypatch.delenv("LAKEHOUSE_ENVIRONMENT", raising=False)
     return calls
@@ -85,3 +86,15 @@ def test_p7_only_dev_uat_and_prod_are_jupyter_environments(value):
     else:
         with pytest.raises(ValueError):
             job_runtime.jupyter_environment(environ)
+
+
+def test_the_package_is_shipped_to_spark_workers_as_a_zip_of_python_files(tmp_path):
+    archive = job_runtime.package_archive(REPOSITORY_ROOT)
+    import zipfile
+
+    names = zipfile.ZipFile(archive).namelist()
+    assert "notebooks/common/spark_frames.py" in names and "notebooks/common/lineage_audit.py" in names
+    assert all(name.startswith("notebooks/") and name.endswith(".py") for name in names)
+    added = []
+    job_runtime.ship_package(types.SimpleNamespace(sparkContext=types.SimpleNamespace(addPyFile=added.append)), REPOSITORY_ROOT)
+    assert len(added) == 1 and added[0].endswith("notebooks.zip")

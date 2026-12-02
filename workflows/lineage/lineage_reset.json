@@ -1,0 +1,17 @@
+{
+  "apiVersion": "lakehouse.local/workflow/v1",
+  "name": "lineage_reset",
+  "description": "Manual and irreversible: empties every lineage audit table (bronze, silver, gold) and deletes its checkpoints, so the next lineage_audit run reloads what the source still holds (the lineage bucket keeps 30 days, so older events are lost). Runs only when the trigger form's task_args field is {\"lineage_reset_tables\": {\"confirm\": \"<environment>\"}}.",
+  "schedule": null,
+  "tags": [
+    "lineage",
+    "audit",
+    "ops"
+  ],
+  "tasks": [
+    {
+      "name": "lineage_reset_tables",
+      "entrypoint": "ops/ops_reset_tables.py"
+    }
+  ]
+}
