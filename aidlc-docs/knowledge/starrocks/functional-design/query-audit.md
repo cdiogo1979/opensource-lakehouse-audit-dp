@@ -96,7 +96,7 @@ Written by the bronze task (AD-1, AD-10). Iceberg format-version 2, `write.forma
 | `event_time` | timestamp | no | Staging `timestamp`, UTC |
 | `payload` | string | no | Canonical JSON object of every staging column, keys as in the staging table; statement credentials redacted by the bronze task (BR-20, BR-23) |
 | `copied_at` | timestamp | no | When the bronze task read the row (UTC) |
-| `copy_task` | string | no | Writer name: `bronze_ingestion`, or `ops_generate_sample_events` for synthetic dev rows |
+| `copy_task` | string | no | Writer: the Airflow task `<dag_id>.<task_id>` (since 2026-12-02; `bronze_ingestion` before), `jupyter.<notebook>`, or `ops_generate_sample_events` for synthetic dev rows |
 
 No key: the same staging row appears once or twice (the bronze task's lookback, BR-30).
 
@@ -206,7 +206,7 @@ Key lookup with BR-15's normalization; used for every silver column.
 2. Check that the bronze table exists (BR-34); `ensure_silver_tables` creates the two silver tables if missing (partitioned by `event_date`, at their locations).
 3. Start the stream: `readStream` on bronze, `trigger(availableNow=True)`, `foreachBatch(merge_batch)`, checkpoint (BR-33). Wait for it to finish.
 4. `merge_batch(batch_df, batch_id)`:
-   1. **Parse and enrich** on the driver, in chunks of at most 20000 rows read with `toLocalIterator()` (refined at Code Generation planning: Spark's Python workers don't have the repository on their import path in Jupyter, so no Python UDF is used; each chunk goes back with `createDataFrame` and steps 2 to 4 run per chunk, which the insert-only merge makes safe): parse the JSON payload; derive every silver column with C1 (`redact_credentials` on `stmt` → `sql_text`; `mask_sql(sql_text)`; `statement_category`; `actor_type`; `referenced_tables`; `infer_scope`/`event_scope`; `event_key`; canonical redacted payload); mark `unparsed` rows (BR-12, BR-14).
+   1. **Parse and enrich** as one Python UDF over the micro-batch DataFrame (`silver_event_rows`, since 2026-12-02; formerly on the driver in chunks of 20000 read with `toLocalIterator()` (refined at Code Generation planning: Spark's Python workers don't have the repository on their import path in Jupyter, so no Python UDF is used; each chunk goes back with `createDataFrame` and steps 2 to 4 run per chunk, which the insert-only merge makes safe): parse the JSON payload; derive every silver column with C1 (`redact_credentials` on `stmt` → `sql_text`; `mask_sql(sql_text)`; `statement_category`; `actor_type`; `referenced_tables`; `infer_scope`/`event_scope`; `event_key`; canonical redacted payload); mark `unparsed` rows (BR-12, BR-14).
    2. **Deduplicate** by `event_key`, keeping the row with the earliest `copied_at` (BR-32).
    3. **MERGE** the events into `starrocks_audit_event`, insert only.
    4. **Explode** the referenced tables of the batch's events into table-access rows, deduplicate by their key, MERGE insert only into `starrocks_audit_table_access`.
