@@ -10,8 +10,9 @@
 #
 # **Irreversible.** It runs only when the task argument `confirm` is the environment's name
 # (`uat` or `prod`; `dev` in Jupyter). In Airflow, trigger the manual workflow `starrocks_reset`
-# with the run configuration `{"task_args": {"starrocks_reset_tables": {"confirm": "uat"}}}`
-# (`prod` in `audit-main-...`), between two `starrocks_audit` runs. Logs one JSON record.
+# and enter `{"starrocks_reset_tables": {"confirm": "uat"}}` in the form's `task_args` field
+# (`prod` in `audit-main-...`; as raw JSON configuration, wrap it in `{"task_args": ...}`),
+# between two `starrocks_audit` runs. Logs one JSON record.
 
 # %% [markdown]
 # ## Initialization
