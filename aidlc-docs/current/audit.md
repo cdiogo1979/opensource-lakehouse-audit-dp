@@ -95,3 +95,13 @@ The complete audit history through intent `20261130-airflow-job-audit` is preser
 **Email**: cdiogo@gmail.com
 
 ---
+
+## Production: lineage silver out of memory
+**Timestamp**: 2026-12-02T19:10:00Z
+**User Input**: "merged both , this task is failing http://localhost:8085/dags/audit-main-lineage_audit/runs/scheduled__2026-12-02T17:05:00+00:00/tasks/submit_lineage_load"
+**AI Response**: "OutOfMemoryError with the 1 GB driver on production's first lineage silver run (2,851 events, 179 MB; the lineage bronze job's own events were 10.9 MB each because a file stream names every file it reads). Fixed here: each silver table parses only its own fields (SILVER_SCHEMA: column lineage only for lineage_column), and column inputs are resolved by a join instead of a per-row search over all datasets. Reproduced on a copy of the production bucket with a 1 GB driver: run 885, dataset 5,297, column 278,440 rows, all within 1 GB; identical rows to the original implementation on the comparison set. Platform: LineageBucketInputs transformer stops the large events (opensource-lakehouse-infra PR #10)."
+**Context**: DEPLOY - production verification.
+**User**: cdiogo1979
+**Email**: cdiogo@gmail.com
+
+---

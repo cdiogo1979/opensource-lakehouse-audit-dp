@@ -55,11 +55,22 @@ def test_sql_is_truncated_and_non_text_gives_none():
     assert la.redact_sql(None) is None and la.redact_sql("") is None and la.redact_sql(5) is None
 
 
-def test_the_event_schema_reads_only_what_silver_uses():
-    schema = la.EVENT_SCHEMA
-    for field in ("eventTime:string", "runId:string", "spark_applicationDetails:", "columnLineage:", "outputStatistics:", "symlinks:", "sql:struct<query:string>"):
-        assert field in schema
-    assert "spark_properties" not in schema and "environment-properties" not in schema and "logicalPlan" not in schema
+def test_each_silver_table_parses_only_what_it_reads():
+    """Column lineage (by far the largest facet) is parsed only for lineage_column (production ran out of memory)."""
+    run, dataset, column = (la.SILVER_SCHEMA[t] for t in (la.RUN_TABLE, la.DATASET_TABLE, la.COLUMN_TABLE))
+    for schema in (run, dataset, column):
+        assert "eventTime:string" in schema and "runId:string" in schema and "spark_applicationDetails:" in schema
+        assert "spark_properties" not in schema and "environment-properties" not in schema and "logicalPlan" not in schema
+    assert "inputs:" not in run and "outputs:" not in run
+    assert "columnLineage" not in dataset and "outputStatistics:" in dataset and "symlinks:" in dataset
+    assert column.count("columnLineage") == 1 and "outputStatistics" not in column and "schema:" not in column
+    assert "from_json(payload, " in la.events_sql("v", column) and "columnLineage" in la.events_sql("v", column)
+
+
+def test_column_inputs_are_resolved_by_a_join_not_a_search_per_row():
+    sql = la.column_rows_sql("ev")
+    assert "LEFT JOIN (" in sql and "ON n.run_id = c.run_id AND n.namespace = c.input_namespace AND n.name = c.input_name" in sql
+    assert "filter(concat(" not in sql
 
 
 def test_events_are_parsed_by_spark_from_bronze_rows_without_a_parse_error():
