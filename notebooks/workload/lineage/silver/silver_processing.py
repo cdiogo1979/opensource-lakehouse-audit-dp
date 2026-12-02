@@ -19,8 +19,8 @@
 #
 # Each table has its own Spark Structured Streaming query on the bronze table
 # (`trigger(availableNow=True)`), remembered in `<checkpoint_path>/lineage/<silver table>`.
-# Each micro-batch is read on the driver in chunks of at most 20000 rows, parsed with
-# `notebooks/common/lineage_audit.py`, reduced to one row per key and merged:
+# Each micro-batch stays a DataFrame: the events are parsed with `from_json`, the rows built and
+# reduced to one row per key with Spark SQL (`notebooks/common/lineage_audit.py`), and merged:
 #
 # - runs field by field: earliest start, latest end, the state of the most advanced event,
 #   other values kept once known;
@@ -64,7 +64,7 @@ import json
 import logging
 from datetime import datetime, timezone
 
-from notebooks.common.audit_sql import as_tuple, chunked, ddl_columns
+from notebooks.common.audit_sql import ddl_columns
 from notebooks.common.lineage_audit import (
     BRONZE_TABLE,
     COLUMN_TABLE,
@@ -74,9 +74,12 @@ from notebooks.common.lineage_audit import (
     RUN_TIME_COLUMNS,
     SILVER_COLUMNS,
     SILVER_KEY_COLUMNS,
+    REDACT_UDF,
+    SILVER_SQL,
     SILVER_TABLES,
     WRITE_ONCE_COLUMNS,
-    silver_rows,
+    events_sql,
+    redact_sql,
 )
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s - %(message)s")
@@ -92,8 +95,6 @@ logger = logging.getLogger(__name__)
 # %%
 PROJECT = "lineage"
 CHECKPOINT_SCHEME = "s3ckpt://"
-CHUNK_SIZE = 20_000
-BRONZE_READ_COLUMNS = ("object_date", "product", "environment", "root_run_id", "payload", "parse_error", "copied_at", "copy_task")
 
 
 def qualified_table(config, table: str) -> str:
@@ -133,7 +134,7 @@ def targets(config, table: str) -> dict:
 # ## Tables and merge
 #
 # The silver tables are partitioned by `event_date`, so the gold views can be partitioned in
-# line with them. The MERGE applies the same rules as `lineage_audit.combine_*` on the driver.
+# line with them. The MERGE applies the same rules as the per-batch reduction in `lineage_audit`.
 
 
 # %%
@@ -167,7 +168,7 @@ def _run_updates() -> list:
     clauses += [
         f"t.`started_at` = {started}",
         f"t.`ended_at` = {ended}",
-        f"t.`duration_seconds` = CASE WHEN {ended} >= {started} THEN (unix_micros({ended}) - unix_micros({started})) / 1000000.0 END",
+        f"t.`duration_seconds` = CASE WHEN {ended} >= {started} THEN CAST((unix_micros({ended}) - unix_micros({started})) / 1000000.0 AS DOUBLE) END",
     ]
     fixed = set(SILVER_KEY_COLUMNS[RUN_TABLE]) | set(WRITE_ONCE_COLUMNS) | set(RUN_STATE_COLUMNS) | set(RUN_TIME_COLUMNS) | {"loaded_at"}
     clauses += [f"t.`{name}` = coalesce(t.`{name}`, s.`{name}`)" for name, _ in SILVER_COLUMNS[RUN_TABLE] if name not in fixed]
@@ -198,33 +199,30 @@ def merge_sql(target: str, view: str, table: str) -> str:
 # %% [markdown]
 # ## Micro-batches
 #
-# A micro-batch is read on the driver in chunks (no Python UDFs: in Jupyter, Spark's Python
-# workers don't have this repository on their import path). Each chunk is parsed, reduced to
-# one row per key and merged.
+# Each micro-batch stays a DataFrame: the events are parsed with `from_json`, the silver rows
+# built and reduced per key with Spark SQL (`notebooks/common/lineage_audit.py`), and merged
+# from a temporary view. Only the credential redaction of SQL text is a Python UDF.
 
 
 # %%
-def merge_chunk(session, config, table: str, rows: list, loaded_at: datetime) -> tuple:
-    """Parse, reduce and merge one chunk of bronze rows; returns (rows merged, bronze rows skipped)."""
-    unique, skipped = silver_rows(table, rows)
-    if not unique:
-        return 0, skipped
-    for row in unique:
-        row["loaded_at"] = loaded_at
+def register_udfs(spark) -> None:
+    """Register ``lineage_redact_sql`` (Python: the shared SQL tokenizer)."""
+    spark.udf.register(REDACT_UDF, redact_sql, "string")
+
+
+def merge_batch(batch, config, table: str, loaded_at: datetime) -> None:
+    """Build one silver table's rows from a micro-batch DataFrame and merge them (no counts: one pass)."""
+    session = batch.sparkSession
+    register_udfs(session)
+    batch.createOrReplaceTempView("lineage_batch")
+    events = session.sql(events_sql("lineage_batch"))
+    events.createOrReplaceTempView("lineage_events")
+    rows = session.sql(SILVER_SQL[table]("lineage_events")).selectExpr(
+        *[f"`{name}`" if name != "loaded_at" else f"TIMESTAMP '{loaded_at.strftime('%Y-%m-%d %H:%M:%S.%f')}' AS loaded_at" for name, _ in SILVER_COLUMNS[table]]
+    )
     view = f"{table}_updates"
-    columns = SILVER_COLUMNS[table]
-    session.createDataFrame([as_tuple(row, columns) for row in unique], ddl_columns(columns)).createOrReplaceTempView(view)
+    rows.createOrReplaceTempView(view)
     session.sql(merge_sql(qualified_table(config, table), view, table))
-    return len(unique), skipped
-
-
-def merge_batch_rows(session, config, table: str, rows, counts: dict, loaded_at: datetime, size: int = CHUNK_SIZE) -> None:
-    """Parse and merge every row of one micro-batch, adding to ``counts``."""
-    for chunk in chunked((row.asDict() if hasattr(row, "asDict") else row for row in rows), size):
-        counts["rows_read"] += len(chunk)
-        merged, skipped = merge_chunk(session, config, table, chunk, loaded_at)
-        counts["rows_merged"] += merged
-        counts["rows_skipped"] += skipped
 
 
 # %% [markdown]
@@ -237,15 +235,14 @@ def merge_batch_rows(session, config, table: str, rows, counts: dict, loaded_at:
 # %%
 def run_stream(spark, config, table: str, checkpoint: str) -> dict:
     """Stream new bronze rows into one silver table; returns its counts."""
-    counts = {"batches": 0, "rows_read": 0, "rows_merged": 0, "rows_skipped": 0}
+    counts = {"batches": 0}
 
-    def merge_batch(batch, batch_id):
+    def on_batch(batch, batch_id):
         counts["batches"] += 1
-        loaded_at = datetime.now(timezone.utc).replace(tzinfo=None)
-        merge_batch_rows(batch.sparkSession, config, table, batch.select(*BRONZE_READ_COLUMNS).toLocalIterator(), counts, loaded_at)
+        merge_batch(batch, config, table, datetime.now(timezone.utc).replace(tzinfo=None))
 
     stream = spark.readStream.format("iceberg").option("streaming-skip-delete-snapshots", "true").load(qualified_table(config, BRONZE_TABLE))
-    query = stream.writeStream.foreachBatch(merge_batch).option("checkpointLocation", checkpoint).trigger(availableNow=True).start()
+    query = stream.writeStream.foreachBatch(on_batch).option("checkpointLocation", checkpoint).trigger(availableNow=True).start()
     query.awaitTermination()
     return counts
 

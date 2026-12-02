@@ -55,6 +55,7 @@ import json
 import logging
 
 from notebooks.common.job_runtime import copy_task
+from notebooks.common.spark_frames import stream_rows
 from notebooks.common.lineage_audit import BRONZE_COLUMNS, BRONZE_TABLE, KEY_PATTERN, MAX_FILE_AGE, bucket_prefix, source_path
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s - %(message)s")
@@ -176,9 +177,7 @@ def process(spark, config) -> dict:
     check_bronze(spark, config)
     query = bronze_stream(spark, config).writeStream.format("iceberg").outputMode("append").option("checkpointLocation", target["checkpoint"]).trigger(availableNow=True).toTable(target["bronze"])
     query.awaitTermination()
-    progress = [p for p in (query.recentProgress or []) if p]
-    files = sum(int(p.get("numInputRows", 0) or 0) for p in progress) if progress and isinstance(progress[0], dict) else None
-    record = {"layer": "bronze", "environment": getattr(config, "environment", None), **target, "batches": len(progress), "files": files}
+    record = {"layer": "bronze", "environment": getattr(config, "environment", None), **target, "files": stream_rows(query)}  # Spark's progress metrics
     logger.info("Bronze ingestion: %s", json.dumps(record, sort_keys=True))
     return record
 

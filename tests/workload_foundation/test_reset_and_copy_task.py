@@ -89,7 +89,7 @@ class ResetSpark:
 def test_a_confirmed_reset_empties_existing_tables_then_deletes_the_checkpoints():
     spark, deleted = ResetSpark({"lakehouse_uat.audit_lhuat.a"}), []
     result = rt.reset(spark, CONFIG, "lineage", ("a", "b"), "uat", delete=lambda s, uri: deleted.append(uri) or True)
-    assert result["tables"] == [{"table": "a", "result": "emptied", "rows_deleted": 3}, {"table": "b", "result": "absent"}]
+    assert result["tables"] == [{"table": "a", "result": "emptied"}, {"table": "b", "result": "absent"}]
     assert spark.statements[0] == "DELETE FROM lakehouse_uat.audit_lhuat.a" and spark.statements[1].startswith("CALL lakehouse_uat.system.expire_snapshots")
     assert deleted == ["s3ckpt://bucket-audit-uat/checkpoints/lineage"] and result["checkpoints_deleted"] is True
     untouched = ResetSpark({"lakehouse_uat.audit_lhuat.a"})

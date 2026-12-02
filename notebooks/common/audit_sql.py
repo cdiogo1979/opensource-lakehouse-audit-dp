@@ -945,3 +945,15 @@ __all__ = [
     "tokenize",
     "utc_naive",
 ]
+
+
+def silver_event_rows(row: Any) -> dict:
+    """One bronze row (Spark ``Row`` or mapping) as its silver event and table accesses (the silver UDF body).
+
+    Returns ``{"event": {...SILVER_EVENT_COLUMNS}, "accesses": [{...TABLE_ACCESS_COLUMNS}, ...]}``.
+    """
+    event = enrich_payload(row["query_id"], row["event_time"], row["payload"], row["copied_at"], row["copy_task"])
+    return {
+        "event": {name: event.get(name) for name, _ in SILVER_EVENT_COLUMNS},
+        "accesses": [{name: access.get(name) for name, _ in TABLE_ACCESS_COLUMNS} for access in table_access_rows([event])],
+    }

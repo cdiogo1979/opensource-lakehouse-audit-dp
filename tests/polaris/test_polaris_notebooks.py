@@ -1,6 +1,7 @@
 """The polaris notebooks (C2–C4) with fakes for Spark and StarRocks: deploy, bronze pull, silver merge (PR-1 to PR-27)."""
 
 import json
+from pathlib import Path
 from datetime import datetime
 from types import SimpleNamespace
 
@@ -190,25 +191,24 @@ def bronze_row(source, identifier, copied_at, payload):
     return {source.id_column: identifier, "event_time": datetime(2026, 11, 26, 15), "payload": json.dumps(payload), "copied_at": copied_at, "copy_task": "bronze_ingestion"}
 
 
-def test_silver_dedups_by_id_keeping_the_first_copy_and_merges_insert_only():
+def test_the_silver_udf_enriches_a_row_and_the_merge_is_insert_only():
     source = pa.SOURCES[0]
-    session = SilverSession()
-    rows = [
-        bronze_row(source, "e1", datetime(2026, 11, 26, 16), {"event_type": "AFTER_LOAD_TABLE"}),
-        bronze_row(source, "e1", datetime(2026, 11, 26, 15, 55), {"event_type": "AFTER_LOAD_TABLE"}),
-        bronze_row(source, "e2", NOW, {}),
-    ]
-    counts = {"rows_read": 0, "rows_merged": 0}
-    silver.merge_batch_rows(session, CONFIG, source, rows, counts, NOW)
-    assert counts == {"rows_read": 3, "rows_merged": 2}
-    name, merged, schema = session.frames[0]
-    assert name == "polaris_catalog_event_updates" and schema == ddl_columns(pa.SILVER_COLUMNS["catalog_event"])
-    first = dict(zip([n for n, _ in pa.SILVER_COLUMNS["catalog_event"]], merged[0]))
-    assert first["first_copied_at"] == datetime(2026, 11, 26, 15, 55) and first["loaded_at"] == NOW
-    assert session.statements == [
+    row = pa.silver_row(source.name, bronze_row(source, "e1", datetime(2026, 11, 26, 15, 55), {"event_type": "AFTER_LOAD_TABLE"}))
+    assert row["event_id"] == "e1" and row["first_copied_at"] == datetime(2026, 11, 26, 15, 55)
+    assert silver.merge_sql("lakehouse_uat.audit_lhuat.polaris_catalog_event", "polaris_catalog_event_updates", pa.SILVER_KEY_COLUMNS["catalog_event"]) == (
         "MERGE INTO lakehouse_uat.audit_lhuat.polaris_catalog_event t USING polaris_catalog_event_updates s "
         "ON t.`event_id` = s.`event_id` AND t.`event_date` = s.`event_date` WHEN NOT MATCHED THEN INSERT *"
-    ]
+    )
+
+
+def test_a_micro_batch_is_merged_without_counting_or_collecting(monkeypatch):
+    calls = []
+    monkeypatch.setattr(silver, "silver_frame", lambda batch, source, loaded_at: "frame")
+    monkeypatch.setattr(silver, "merge", lambda frame, view, statement: calls.append((frame, view)))
+    silver.merge_batch(object(), CONFIG, pa.SOURCES[1], NOW)
+    assert calls == [("frame", "polaris_scan_report_updates")]
+    source_text = Path(silver.__file__).read_text()
+    assert ".count()" not in source_text and "toLocalIterator" not in source_text and "createDataFrame" not in source_text
 
 
 def test_silver_tables_checkpoints_and_missing_bronze():

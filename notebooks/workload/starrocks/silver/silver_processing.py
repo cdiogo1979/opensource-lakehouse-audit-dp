@@ -14,9 +14,9 @@
 #
 # Changes come from Spark Structured Streaming on the bronze Iceberg table
 # (`trigger(availableNow=True)`), remembered in the checkpoint
-# `<checkpoint_path>/starrocks/starrocks_audit_event`. Each micro-batch is read on
-# the driver in chunks of at most 20000 rows, enriched with
-# `notebooks/common/audit_sql.py`, deduplicated by `event_key` (bronze holds some
+# `<checkpoint_path>/starrocks/starrocks_audit_event`. Each micro-batch stays a DataFrame
+# (nothing is collected to the driver): it is enriched with `notebooks/common/audit_sql.py`
+# as a Python UDF, deduplicated by `event_key` (bronze holds some
 # rows twice, from the bronze task's lookback) and merged **insert-only**:
 # silver rows are never updated or deleted, so retries, replays and a lost
 # checkpoint never create duplicates. The first run creates both silver tables,
@@ -55,18 +55,15 @@ import json
 import logging
 from datetime import datetime, timezone
 
+from notebooks.common.spark_frames import apply_udf, first_per_key, merge, struct_ddl, with_loaded_at
 from notebooks.common.audit_sql import (
     BRONZE_COLUMNS,
     EVENT_KEY_COLUMNS,
     SILVER_EVENT_COLUMNS,
     TABLE_ACCESS_COLUMNS,
     TABLE_ACCESS_KEY_COLUMNS,
-    as_tuple,
-    chunked,
     ddl_columns,
-    deduplicate,
-    enrich_payload,
-    table_access_rows,
+    silver_event_rows,
 )
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s - %(message)s")
@@ -85,7 +82,6 @@ BRONZE_TABLE = "starrocks_audit_event_fe_brz"
 EVENT_TABLE = "starrocks_audit_event"
 ACCESS_TABLE = "starrocks_audit_table_access"
 CHECKPOINT_SCHEME = "s3ckpt://"
-CHUNK_SIZE = 20_000
 
 
 def qualified_table(config, table: str) -> str:
@@ -161,40 +157,34 @@ def merge_sql(target: str, view: str, keys) -> str:
 # %% [markdown]
 # ## Micro-batches
 #
-# A micro-batch is read on the driver in chunks (no Python UDFs: in Jupyter, Spark's
-# Python workers don't have this repository on their import path). Each chunk is
-# enriched, deduplicated and merged; a key seen in an earlier chunk is skipped by the
-# merge.
+# A micro-batch stays a DataFrame: each bronze row is enriched by the shared StarRocks rules
+# (tokenizer, masking, categories, actors, referenced tables) as one Python UDF
+# (`audit_sql.silver_event_rows`) that returns the event and its table accesses; one event per
+# key is kept (the earliest copy), one access per key, and both are merged from temporary views.
 
 
 # %%
-def enriched_chunks(rows, size: int = CHUNK_SIZE):
-    """Bronze rows (Spark ``Row`` or dict) enriched into silver event dicts, ``size`` at a time."""
-    for chunk in chunked(rows, size):
-        yield [enrich_payload(row["query_id"], row["event_time"], row["payload"], row["copied_at"], row["copy_task"]) for row in chunk]
+UDF_TYPE = f"struct<event:{struct_ddl(SILVER_EVENT_COLUMNS)},accesses:array<{struct_ddl(TABLE_ACCESS_COLUMNS)}>>"
 
 
-def merge_chunk(session, config, events: list, loaded_at: datetime) -> dict:
-    """Merge one enriched chunk into both silver tables; returns its counts."""
-    events = deduplicate(events, EVENT_KEY_COLUMNS, "first_copied_at")
-    for event in events:
-        event["loaded_at"] = loaded_at
-    accesses = deduplicate(table_access_rows(events), TABLE_ACCESS_KEY_COLUMNS)
-    for table, columns, keys, rows in ((EVENT_TABLE, SILVER_EVENT_COLUMNS, EVENT_KEY_COLUMNS, events), (ACCESS_TABLE, TABLE_ACCESS_COLUMNS, TABLE_ACCESS_KEY_COLUMNS, accesses)):
-        if not rows:
-            continue
+def silver_frames(enriched, loaded_at: datetime) -> tuple:
+    """``(events, accesses)`` DataFrames from the enriched micro-batch (nothing is collected)."""
+    events = first_per_key(enriched.select("_r.event.*"), EVENT_KEY_COLUMNS, ["first_copied_at ASC NULLS LAST"])
+    accesses = first_per_key(enriched.selectExpr("explode(_r.accesses) AS a").select("a.*"), TABLE_ACCESS_KEY_COLUMNS, ["event_time ASC NULLS LAST"])
+    return with_loaded_at(events, SILVER_EVENT_COLUMNS, loaded_at), accesses
+
+
+def merge_batch(batch, config, loaded_at: datetime) -> None:
+    """Enrich one micro-batch and merge it into both silver tables (no counts).
+
+    Nothing is cached: a cached batch keeps its column lineage but hides the bronze table from
+    OpenLineage's table-level inputs, so each MERGE evaluates the (small) micro-batch itself.
+    """
+    names = [name for name, _ in BRONZE_COLUMNS]
+    events, accesses = silver_frames(apply_udf(batch.select(*names), names, silver_event_rows, UDF_TYPE), loaded_at)
+    for table, keys, frame in ((EVENT_TABLE, EVENT_KEY_COLUMNS, events), (ACCESS_TABLE, TABLE_ACCESS_KEY_COLUMNS, accesses)):
         view = f"{table}_updates"
-        session.createDataFrame([as_tuple(row, columns) for row in rows], ddl_columns(columns)).createOrReplaceTempView(view)
-        session.sql(merge_sql(qualified_table(config, table), view, keys))
-    return {"events": len(events), "unparsed": sum(1 for event in events if event["event_type"] == "unparsed"), "table_accesses": len(accesses)}
-
-
-def merge_batch_rows(session, config, rows, counts: dict, loaded_at: datetime, size: int = CHUNK_SIZE) -> None:
-    """Enrich and merge every row of one micro-batch, adding to ``counts``."""
-    for events in enriched_chunks(rows, size):
-        counts["rows_read"] += len(events)
-        for name, value in merge_chunk(session, config, events, loaded_at).items():
-            counts[name] += value
+        merge(frame, view, merge_sql(qualified_table(config, table), view, keys))
 
 
 # %% [markdown]
@@ -206,26 +196,24 @@ def merge_batch_rows(session, config, rows, counts: dict, loaded_at: datetime, s
 
 # %%
 def new_counts() -> dict:
-    """Zeroed run counters."""
-    return {"batches": 0, "rows_read": 0, "events": 0, "unparsed": 0, "table_accesses": 0}
+    """Zeroed run counters (micro-batches only: rows come from Spark's progress metrics)."""
+    return {"batches": 0}
 
 
 def run_stream(spark, config, checkpoint: str) -> dict:
     """Stream the new bronze rows into silver; returns the run's counts."""
     counts = new_counts()
     source = qualified_table(config, BRONZE_TABLE)
-    columns = [name for name, _ in BRONZE_COLUMNS]
 
-    def merge_batch(batch, batch_id):
+    def on_batch(batch, batch_id):
         counts["batches"] += 1
-        loaded_at = datetime.now(timezone.utc).replace(tzinfo=None)
-        merge_batch_rows(batch.sparkSession, config, batch.select(*columns).toLocalIterator(), counts, loaded_at)
+        merge_batch(batch, config, datetime.now(timezone.utc).replace(tzinfo=None))
 
     query = (
         spark.readStream.format("iceberg")
         .option("streaming-skip-delete-snapshots", "true")
         .load(source)
-        .writeStream.foreachBatch(merge_batch)
+        .writeStream.foreachBatch(on_batch)
         .option("checkpointLocation", checkpoint)
         .trigger(availableNow=True)
         .start()
@@ -243,8 +231,6 @@ def process(spark, config) -> dict:
     ensure_silver_tables(spark, config)
     counts = run_stream(spark, config, target["checkpoint"])
     record = {"layer": "silver", **target, **counts}
-    if counts["unparsed"]:
-        logger.warning("Silver processing: %d unparsed audit rows kept with event_type 'unparsed'", counts["unparsed"])
     logger.info("Silver processing summary: %s", json.dumps(record, sort_keys=True))
     return record
 

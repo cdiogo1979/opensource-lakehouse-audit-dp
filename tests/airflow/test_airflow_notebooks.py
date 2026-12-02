@@ -1,6 +1,7 @@
 """The airflow notebooks (C2–C4) with fakes for Spark and StarRocks: deploy, bronze pull, silver upsert and insert (AR-1 to AR-17)."""
 
 import json
+from pathlib import Path
 from datetime import datetime
 from types import SimpleNamespace
 
@@ -184,23 +185,18 @@ def as_dicts(frame, table):
     return [dict(zip(names, values)) for values in frame[1]]
 
 
-def test_runs_keep_the_latest_version_and_merge_as_an_upsert():
+def test_the_silver_udf_enriches_a_row_and_drops_rows_without_key_or_date():
     source = aa.SOURCES[0]
-    base = {"id": 274, "dag_id": "audit-main-starrocks_audit", "run_id": "r", "run_after": "2026-11-30 13:20:00"}
-    rows = [
-        bronze_row(source, "274", {**base, "state": "failed", "updated_at": "2026-11-30 13:20:06"}),
-        bronze_row(source, "274", {**base, "state": "running", "updated_at": "2026-11-30 13:20:01"}),
-        bronze_row(source, "9", {"id": 9}),  # no run_after or other date, but event_time gives a date
-        bronze_row(source, "x", {"id": None}),  # no id at all: skipped
-    ]
-    rows[3]["payload"] = json.dumps({"id": None})
-    rows[3][source.id_column] = "not-a-number"
-    session, counts = SilverSession(), {"rows_read": 0, "rows_merged": 0, "rows_skipped": 0}
-    silver.merge_batch_rows(session, CONFIG, source, rows, counts, NOW)
-    assert counts == {"rows_read": 4, "rows_merged": 2, "rows_skipped": 1}
-    merged = as_dicts(session.frames[0], "airflow_dag_run")
-    assert [(r["dag_run_id"], r["state"]) for r in merged] == [(274, "failed"), (9, None)] and merged[0]["loaded_at"] == NOW
-    statement = session.statements[0]
+    base = {"id": 274, "dag_id": "audit-main-starrocks_audit", "run_id": "r", "run_after": "2026-11-30 13:20:00", "state": "failed", "updated_at": "2026-11-30 13:20:06"}
+    row = aa.silver_row(source.name, bronze_row(source, "274", base))
+    assert (row["dag_run_id"], row["state"], row["data_product"], row["environment"]) == (274, "failed", "audit", "prod")
+    broken = bronze_row(source, "not-a-number", {"id": None})
+    broken["payload"] = json.dumps({"id": None})
+    assert aa.silver_row(source.name, broken) is None
+
+
+def test_runs_and_attempts_merge_as_upserts_on_the_natural_key():
+    statement = silver.merge_sql("lakehouse_uat.audit_lhuat.airflow_dag_run", "dag_run_updates", "airflow_dag_run")
     assert statement.startswith(
         "MERGE INTO lakehouse_uat.audit_lhuat.airflow_dag_run t USING dag_run_updates s ON t.`dag_run_id` = s.`dag_run_id` "
         "WHEN MATCHED AND (t.`updated_at` IS NULL OR s.`updated_at` > t.`updated_at`) THEN UPDATE SET "
@@ -209,26 +205,24 @@ def test_runs_keep_the_latest_version_and_merge_as_an_upsert():
     assignments = statement.split("UPDATE SET ", 1)[1].split(" WHEN NOT MATCHED", 1)[0]
     assert "t.`state` = s.`state`" in assignments and "t.`loaded_at` = s.`loaded_at`" in assignments
     assert "`event_date`" not in assignments and "`first_copied_at`" not in assignments and "t.`dag_run_id` =" not in assignments
-
-
-def test_attempts_from_both_task_sources_merge_on_the_natural_key():
-    for source in (aa.SOURCES[1], aa.SOURCES[2]):
-        session = SilverSession()
-        payload = {"dag_id": "a-main-w", "run_id": "r", "task_id": "t", "map_index": -1, "try_number": 1, "updated_at": "2026-11-30 13:00:00", "id": "u", "task_instance_id": "u"}
-        silver.merge_chunk(session, CONFIG, source, [bronze_row(source, "u", payload)], NOW)
-        assert session.statements[0].startswith(
-            f"MERGE INTO lakehouse_uat.audit_lhuat.airflow_task_attempt t USING {source.name}_updates s ON "
-            "t.`dag_id` = s.`dag_id` AND t.`run_id` = s.`run_id` AND t.`task_id` = s.`task_id` AND t.`map_index` = s.`map_index` AND t.`try_number` = s.`try_number` WHEN MATCHED"
-        )
+    attempts = silver.merge_sql("c.d.airflow_task_attempt", "task_instance_updates", "airflow_task_attempt")
+    assert "ON t.`dag_id` = s.`dag_id` AND t.`run_id` = s.`run_id` AND t.`task_id` = s.`task_id` AND t.`map_index` = s.`map_index` AND t.`try_number` = s.`try_number` WHEN MATCHED" in attempts
 
 
 def test_the_audit_log_is_insert_only():
-    source = aa.SOURCES[3]
-    session = SilverSession()
-    rows = [bronze_row(source, "1", {"id": 1, "dttm": "2026-11-30 12:00:00", "event": "cli_check"}), bronze_row(source, "1", {"id": 1, "dttm": "2026-11-30 12:00:00", "event": "cli_check"})]
-    merged, skipped = silver.merge_chunk(session, CONFIG, source, rows, NOW)
-    assert (merged, skipped) == (1, 0)
-    assert session.statements == ["MERGE INTO lakehouse_uat.audit_lhuat.airflow_audit_log t USING audit_log_updates s ON t.`log_id` = s.`log_id` WHEN NOT MATCHED THEN INSERT *"]
+    assert silver.merge_sql("lakehouse_uat.audit_lhuat.airflow_audit_log", "audit_log_updates", "airflow_audit_log") == (
+        "MERGE INTO lakehouse_uat.audit_lhuat.airflow_audit_log t USING audit_log_updates s ON t.`log_id` = s.`log_id` WHEN NOT MATCHED THEN INSERT *"
+    )
+
+
+def test_a_micro_batch_is_merged_without_counting_or_collecting(monkeypatch):
+    calls = []
+    monkeypatch.setattr(silver, "silver_frame", lambda batch, source, loaded_at: ("frame", source.name))
+    monkeypatch.setattr(silver, "merge", lambda frame, view, statement: calls.append((frame, view, statement.split(" s ON ")[0])))
+    silver.merge_batch(object(), CONFIG, aa.SOURCES[3], NOW)
+    assert calls == [(("frame", "audit_log"), "audit_log_updates", "MERGE INTO lakehouse_uat.audit_lhuat.airflow_audit_log t USING audit_log_updates")]
+    source_text = Path(silver.__file__).read_text()
+    assert ".count()" not in source_text and "toLocalIterator" not in source_text and "createDataFrame" not in source_text
 
 
 def test_silver_tables_and_checkpoints_per_source():

@@ -8,6 +8,9 @@ owns its configuration: every key of ``configs/<env>.yml`` reaches the job.
 import os
 import re
 import sys
+import tempfile
+import zipfile
+from pathlib import Path
 from typing import Any
 
 from .cli import parse_args
@@ -86,4 +89,28 @@ def start_spark_job(app_name: str, argv: Any = None) -> tuple[Any, EnvironmentCo
 
     from lakehouse_spark import create_spark_session
 
-    return create_spark_session(f"{environment}-{app_name}", catalog), config
+    spark = create_spark_session(f"{environment}-{app_name}", catalog)
+    ship_package(spark)
+    return spark, config
+
+
+PACKAGE_ROOT = Path(__file__).resolve().parents[2]
+
+
+def package_archive(root: Path = PACKAGE_ROOT) -> Path:
+    """A zip of this repository's ``notebooks`` package (Python files only), in a temporary folder."""
+    folder = Path(tempfile.mkdtemp(prefix="lakehouse-package-"))
+    archive = folder / "notebooks.zip"
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as bundle:
+        for path in sorted((root / "notebooks").rglob("*.py")):
+            bundle.write(path, path.relative_to(root).as_posix())
+    return archive
+
+
+def ship_package(spark: Any, root: Path = PACKAGE_ROOT) -> None:
+    """Make ``notebooks`` importable by Spark's Python workers, for the jobs' Python UDFs.
+
+    In Airflow the bundle is already on ``PYTHONPATH``; in Jupyter the workers don't see the
+    clone, so the package is shipped with ``addPyFile``.
+    """
+    spark.sparkContext.addPyFile(str(package_archive(root)))
