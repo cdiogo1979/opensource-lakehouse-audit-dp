@@ -76,6 +76,16 @@ The complete audit history through intent `20261130-airflow-job-audit` is preser
 
 ---
 
+## Build and Test: reset trigger instructions
+**Timestamp**: 2026-12-02T18:00:00Z
+**User Input**: "audit-uat-lineage_reset failed"
+**AI Response**: "The run's task_args held {"task_args": {...}} (the full configuration entered into the trigger form's task_args field, so wrapped twice); the platform refused it in create_cluster and nothing was deleted. The instructions in the four reset workflows, notebooks and README now give the form-field value and the raw-JSON form separately (PR into uat)."
+**Context**: CONSTRUCTION - Build and Test.
+**User**: cdiogo1979
+**Email**: cdiogo@gmail.com
+
+---
+
 ## DataFrame-only rewrite, no counts, column lineage
 **Timestamp**: 2026-12-02T19:45:00Z
 **User Input**: "colecting to pandas and then creating a dataframe is not the desired process, also it should be read as rdd , stick to dataframe" / (scope) "All audit silvers + TPC-H", "Spark built-ins, UDFs if needed (Recommended)" / "openlineage should be able to pick column lineage , check why that is not the case" / "go with option 1 and finish the rewrite" / "doing counts on dataframes being processed , is highly inificnent (spark is lazy and cause the execution to be done multiple times). Check where you are doing that . for elt jobs dont care about number of rows read and written , wither they are part of spark metrics/table hostory or they should not be calculated"

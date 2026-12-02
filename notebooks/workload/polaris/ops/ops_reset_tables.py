@@ -10,8 +10,9 @@
 #
 # **Irreversible.** It runs only when the task argument `confirm` is the environment's name
 # (`uat` or `prod`; `dev` in Jupyter). In Airflow, trigger the manual workflow `polaris_reset`
-# with the run configuration `{"task_args": {"polaris_reset_tables": {"confirm": "uat"}}}`
-# (`prod` in `audit-main-...`), between two `polaris_audit` runs. Logs one JSON record.
+# and enter `{"polaris_reset_tables": {"confirm": "uat"}}` in the form's `task_args` field
+# (`prod` in `audit-main-...`; as raw JSON configuration, wrap it in `{"task_args": ...}`),
+# between two `polaris_audit` runs. Logs one JSON record.
 
 # %% [markdown]
 # ## Initialization
