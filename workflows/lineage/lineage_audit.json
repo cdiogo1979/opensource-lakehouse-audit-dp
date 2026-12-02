@@ -1,0 +1,11 @@
+{
+  "apiVersion": "lakehouse.local/workflow/v1",
+  "name": "lineage_audit",
+  "description": "Hourly Spark lineage load: bronze appends the new OpenLineage event files from the platform's lineage bucket (every product's Spark sessions) to lineage_openlineage_event_s3_brz; silver then merges the runs, datasets and column lineage into lineage_run, lineage_dataset and lineage_column. Minute 5, apart from starrocks_audit (20), airflow_audit (35) and polaris_audit (50); its gold views refresh at minute 15.",
+  "schedule": "5 * * * *",
+  "tags": ["lineage", "audit", "bronze", "silver"],
+  "tasks": [
+    {"name": "lineage_audit_brz_load", "entrypoint": "bronze/bronze_ingestion.py", "retries": 1, "retry_delay_seconds": 300, "execution_timeout_seconds": 1800},
+    {"name": "lineage_load", "entrypoint": "silver/silver_processing.py", "runs_after": ["lineage_audit_brz_load"], "retries": 1, "retry_delay_seconds": 300, "execution_timeout_seconds": 2400}
+  ]
+}

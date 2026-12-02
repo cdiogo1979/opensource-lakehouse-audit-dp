@@ -5,3 +5,43 @@ The complete audit history through intent `20261130-airflow-job-audit` is preser
 ## Intent Closure: 20261130-airflow-job-audit
 **Archive**: `aidlc-docs/archive/20261130-airflow-job-audit`
 **Summary**: `aidlc-docs/archive/20261130-airflow-job-audit/intent-summary.md`
+
+## Intent Start: 20261202-spark-lineage-audit
+**Timestamp**: 2026-12-02T09:30:00Z
+**User Input**: "start an intent with 1" (the audit product does bronze and silver of the platform's lineage events) / "Subproject: lineage" (Recommended)
+**AI Response**: "Opened on branch spark-lineage-audit from main, paired with infra 20261202-spark-openlineage-capture. requirements.md: FR-1 bronze from the lineage bucket (file stream), FR-2 silver lineage_run, lineage_dataset, lineage_column (idempotent), FR-3 gold views (table and column lineage, runs), FR-4 access."
+**Context**: INCEPTION - Requirements Analysis; awaiting approval.
+**User**: cdiogo1979
+**Email**: cdiogo@gmail.com
+
+---
+
+## Requirements approval, Workflow Planning, Application Design
+**Timestamp**: 2026-12-02T15:00:00Z
+**User Input**: "go ahead with the audit intent , i will merge once the intent is closed so that there is a single merge from the branch"
+**AI Response**: "Requirements approved and refined with the source contract verified by the platform's Build and Test (object layout with the root run ID, two job levels, parent.root, catalog and symlinks facets, snapshot IDs; collected-row and foreachBatch MERGE sources not captured, hence self_reference). Workflow Planning under the standing instruction: Application Design and Functional Design executed, Units/NFR/Infrastructure skipped. Application Design plan Q1-Q4 answered with the recommended options: file stream bronze parsed by Spark SQL, field-wise run upsert, three silver streams, minute 5 / views minute 15. Artifacts: components L1-L8, methods, services, dependencies, application-design AD-1..AD-8 with Security compliance (no blocking finding). Both PRs are merged by the user after closure."
+**Context**: INCEPTION - Application Design; awaiting approval.
+**User**: cdiogo1979
+**Email**: cdiogo@gmail.com
+
+---
+
+## Application Design approval and Functional Design
+**Timestamp**: 2026-12-02T15:20:00Z
+**User Input**: "approve and continue"
+**AI Response**: "Application Design approved. Functional Design plan Q1-Q4 answered with the recommended options under the standing instruction (run level from jobType APPLICATION; column edges without a transformation kept with empty type; gold column edges per day; event_date from the object key, write-once). Generated business-rules LR-1 to LR-23, domain-entities with properties P-1 to P-7, business-logic-model F1-F5."
+**Context**: CONSTRUCTION - Functional Design; awaiting approval.
+**User**: cdiogo1979
+**Email**: cdiogo@gmail.com
+
+---
+
+## Functional Design approval; Code Generation
+**Timestamp**: 2026-12-02T16:10:00Z
+**User Input**: "approve and continue"
+**AI Response**: "Functional Design approved. Code generated: lineage_audit.py, the three notebooks, two workflows, three views, config key, tests (489 passed on Python 3.14 and 3.10), README and AGENTS.md. A real-Spark smoke run on 699 real event files found and fixed two defects (event times with 1-2 fraction digits refused by Python 3.10; floating-point duration in the MERGE breaking replay identity); after the fixes the replay is identical. Finding: all current inputs are self_reference, so gold edge views stay empty until jobs read their sources as tables."
+**Context**: CONSTRUCTION - Code Generation; awaiting approval.
+**User**: cdiogo1979
+**Email**: cdiogo@gmail.com
+
+---
