@@ -24,8 +24,11 @@
 - [x] Functional Design, NFR, Infrastructure — SKIP
 - [x] Code Generation — `semantic_models/{starrocks,polaris,airflow,lineage}/*.yml`, `semantic_models/ossie-schema.json`, `tests/semantic_models/`, README
 - [x] Build and Test — 2026-12-03: Ossie validator (four models), 531 tests, code quality; production checks run by the user (read-only): every metric and example runs and returns rows, keys and relationships hold except data findings outside the models (StarRocks silver duplicates from two concurrent runs on 2026-12-02 11:18; Airflow log entries of deleted runs, noted in the model)
+- [x] Code Generation (TR-8) — `starrocks_remove_duplicates` workflow, `ops/ops_remove_duplicates.py`, `notebooks/common/dedup_tables.py`, tests (unit and Iceberg on Spark), README
+- [x] Build and Test (TR-8) — 540 tests, 15 Spark tests, code quality
 ### DEPLOY PHASE
-- [ ] Deploy handoff — PR into uat
+- [x] Deploy handoff — PR #26 (uat), #27 (main)
+- [ ] Deploy handoff (TR-8) — PR into uat; then the user runs `starrocks_remove_duplicates` in uat and prod and re-runs the duplicate checks
 
 ## Extension Configuration
 | Extension | Enabled | Decided At |
