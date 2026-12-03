@@ -139,3 +139,5 @@ Every model describes the shared dimensions the same way:
 - **Security baseline:** enabled. No secrets. Raw text columns are left out (D2). Production checks are read-only.
 - **Resiliency:** no (PoC).
 - **Property-based testing:** no (data files, no new logic).
+
+- **TR-8 (2026-12-03, user decision "lets quickly do 2"):** Remove the duplicate rows the production checks found in the StarRocks silver tables (987 events and 105 table accesses loaded twice on 2026-12-02 11:18 by two concurrent catch-up runs). Production is written only by the product writer in Airflow, so this is a manual, confirmed ops workflow `starrocks_remove_duplicates` (`ops/ops_remove_duplicates.py`, shared logic `notebooks/common/dedup_tables.py`). It rewrites only the `event_date` partitions that hold a duplicate key, keeps one row per key (events: the earliest `loaded_at`), in one commit per table, with no driver-side collects or counts, and is a no-op without duplicates. The cause, the DAG factory not limiting concurrent runs, is a separate platform fix.
