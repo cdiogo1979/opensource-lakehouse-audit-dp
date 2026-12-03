@@ -1,7 +1,7 @@
 CREATE MATERIALIZED VIEW ${mv_database}.mv_lineage_column_edge_day
 COMMENT 'Column lineage per day, data product and environment of the writing session: each input column to output column edge with its transformation type and subtype (for example DIRECT IDENTITY, DIRECT AGGREGATION, INDIRECT FILTER), runs and the last day seen. Edges from a table to itself (a foreachBatch MERGE target) and unresolved tables are left out.'
 PARTITION BY event_date
-REFRESH ASYNC START('2026-12-03 00:15:00') EVERY (INTERVAL 1 HOUR)
+REFRESH ASYNC START('2026-12-02 00:15:00') EVERY (INTERVAL 1 HOUR)
 AS
 SELECT
     event_date,

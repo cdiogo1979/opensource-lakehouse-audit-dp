@@ -1,7 +1,7 @@
 CREATE MATERIALIZED VIEW ${mv_database}.mv_lineage_table_edge_day
 COMMENT 'Table lineage per day (the day of the Spark session or Airflow task), data product and environment of the writing session: each input table to output table edge written by Spark actions, with runs, jobs and the last time seen. An input that is also its action output (a foreachBatch MERGE target) and tables that could not be resolved are left out.'
 PARTITION BY event_date
-REFRESH ASYNC START('2026-12-03 00:15:00') EVERY (INTERVAL 1 HOUR)
+REFRESH ASYNC START('2026-12-02 00:15:00') EVERY (INTERVAL 1 HOUR)
 AS
 SELECT
     o.event_date,
