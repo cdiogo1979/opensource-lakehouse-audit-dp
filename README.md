@@ -1,6 +1,6 @@
 # Open Source Lakehouse Audit
 
-This repository is the **`audit` data product**: the lakehouse's audit and observability data. Each audited source is a subproject that lands that source's records as Iceberg tables (bronze, silver) and serves curated StarRocks views (gold). The first source is StarRocks itself: every query, login and platform action executed in StarRocks ([`starrocks`](#subprojects)). The second is Polaris: every catalog call and every Iceberg table read and write reported to it, by Spark (Jupyter, Airflow) and StarRocks ([`polaris`](#polaris-polaris-catalog-audit)). The third is Airflow: every DAG run, task try and audit log entry, for every product's workflows ([`airflow`](#airflow-airflow-job-audit)). The fourth is Spark lineage: the tables and columns every Spark session reads and writes, from the platform's OpenLineage events ([`lineage`](#lineage-spark-lineage)). Later sources (RustFS object access) follow the same pattern.
+This repository is the **`audit` data product**: the lakehouse's audit and observability data. Each audited source is a subproject that lands that source's records as Iceberg tables (bronze, silver) and serves curated StarRocks views (gold). The first source is StarRocks itself: every query, login and platform action executed in StarRocks ([`starrocks`](#subprojects)). The second is Polaris: every catalog call and every Iceberg table read and write reported to it, by Spark (Jupyter, Airflow) and StarRocks ([`polaris`](#polaris-polaris-catalog-audit)). The third is Airflow: every DAG run, task try and audit log entry, for every product's workflows ([`airflow`](#airflow-airflow-job-audit)). The fourth is Spark lineage: the tables and columns every Spark session reads and writes, from the platform's OpenLineage events ([`lineage`](#lineage-spark-lineage)). Later sources (RustFS object access) follow the same pattern. The product as a whole, how to query it and how to join its sources: [The product at a glance](#the-product-at-a-glance).
 
 Like every data product repository, it holds Spark code, environment settings and the declarations of its Airflow workflows, but no DAG-building logic, infrastructure or credentials: the lakehouse platform ([`opensource-lakehouse-infra`](https://github.com/cdiogo1979/opensource-lakehouse-infra)) turns the workflow declarations into Airflow DAGs, runs them in Spark containers, and gives each run the product's write credentials.
 
@@ -15,21 +15,158 @@ The same code runs in two places:
 - **Jupyter**: interactive development with the `dev` settings.
 
 **Contents**
-1. [What lives where](#what-lives-where)
-2. [How a run works](#how-a-run-works)
-3. [Repository layout](#repository-layout)
-4. [Workflow JSON reference](#workflow-json-reference)
-5. [The DAG stub](#the-dag-stub)
-6. [Writing an entry point](#writing-an-entry-point)
-7. [Python packages](#python-packages)
-8. [Configs and environments](#configs-and-environments)
-9. [Working in Jupyter](#working-in-jupyter)
-10. [CI in Jenkins](#ci-in-jenkins)
-11. [Materialized views](#materialized-views)
-12. [Subprojects](#subprojects)
-13. [How-to](#how-to)
-14. [Security alerts](#security-alerts)
-15. [Limits](#limits)
+1. [The product at a glance](#the-product-at-a-glance)
+2. [Using the data](#using-the-data)
+3. [Operating the product](#operating-the-product)
+4. [What lives where](#what-lives-where)
+5. [How a run works](#how-a-run-works)
+6. [Repository layout](#repository-layout)
+7. [Workflow JSON reference](#workflow-json-reference)
+8. [The DAG stub](#the-dag-stub)
+9. [Writing an entry point](#writing-an-entry-point)
+10. [Python packages](#python-packages)
+11. [Configs and environments](#configs-and-environments)
+12. [Working in Jupyter](#working-in-jupyter)
+13. [CI in Jenkins](#ci-in-jenkins)
+14. [Materialized views](#materialized-views)
+15. [Subprojects](#subprojects)
+16. [How-to](#how-to)
+17. [Security alerts](#security-alerts)
+18. [Limits](#limits)
+
+## The product at a glance
+
+The platform records what happens in it; this product turns those records into tables that answer, for every data product and environment:
+- **who read or changed what**: every StarRocks statement and the tables it referenced, every Polaris catalog call (create, drop, grant), every Spark scan and commit of an Iceberg table, with the user or service behind it;
+- **how the pipelines ran**: every Airflow DAG run and task try (state, duration, delay, who triggered it, with which arguments), retries and failures, and Airflow's audit log of CLI and UI actions;
+- **where data comes from**: the tables each Spark job reads and writes and the column lineage between them, linked to the Airflow task that ran the job.
+
+Owners and developers of this product query the tables; analysts see only the production views, without statement text, argument values or commands. The platform side (what is captured, how long, the grants, and how to investigate problems): [Observability](https://github.com/cdiogo1979/opensource-lakehouse-infra/blob/main/docs/reference/observability.md).
+
+```text
+Platform capture                                  This product (each environment: audit_lh, audit_lhuat, audit_lhdev)
+StarRocks AuditLoader (7 days)   --:20 starrocks--> starrocks_audit_event_fe_brz --> starrocks_audit_event, starrocks_audit_table_access --> mv_starrocks_*
+Polaris events + Iceberg reports  --:50 polaris---> polaris_*_pg_brz (3)          --> polaris_catalog_event, polaris_scan_report, polaris_commit_report --> mv_polaris_*
+  (30 days)
+Airflow metadata views (kept)     --:35 airflow---> airflow_*_db_brz (4)          --> airflow_dag_run, airflow_task_attempt, airflow_audit_log --> mv_airflow_*
+OpenLineage bucket (30 days)      --:05 lineage---> lineage_openlineage_event_s3_brz --> lineage_run, lineage_dataset, lineage_column
+                                                                                    --> lineage_table_latest, lineage_column_latest (gold tables) + mv_lineage_*
+```
+
+Text alternative: four platform sources (StarRocks's AuditLoader table, Polaris's events and reports, Airflow's metadata views, the OpenLineage bucket) are pulled every hour at minutes 20, 50, 35 and 5 into bronze tables, merged into silver tables, and served as StarRocks materialized views (refreshed hourly) and, for lineage, as two gold Iceberg tables.
+
+### Table catalog
+
+| Subproject | Table or view | Layer | One row per | Kept |
+|---|---|---|---|---|
+| `starrocks` | `starrocks_audit_event_fe_brz` | bronze | AuditLoader row as pulled | in the product (source: 7 days) |
+| | `starrocks_audit_event` | silver | statement, login or logout (`event_key`); SQL masked, credentials redacted | in the product |
+| | `starrocks_audit_table_access` | silver | statement and referenced table | in the product |
+| | `mv_starrocks_user_day`, `_product_day`, `_table_day`, `_slow_failed`, `_login_day` | gold views | day and dimension | refreshed hourly |
+| `polaris` | `polaris_catalog_event_pg_brz`, `polaris_scan_report_pg_brz`, `polaris_commit_report_pg_brz` | bronze | source row as pulled | in the product (source: 30 days) |
+| | `polaris_catalog_event` | silver | catalog event (`BEFORE_`/`AFTER_`) | in the product |
+| | `polaris_scan_report`, `polaris_commit_report` | silver | Iceberg scan or commit report; `metadata` holds the Spark `app-id` | in the product |
+| | `mv_polaris_table_read_day`, `_table_write_day`, `_catalog_change`, `_principal_day` | gold views | day and dimension | refreshed hourly |
+| `airflow` | `airflow_dag_run_db_brz`, `airflow_task_instance_db_brz`, `airflow_task_history_db_brz`, `airflow_log_db_brz` | bronze | view row version as pulled | in the product (source: kept by Airflow) |
+| | `airflow_dag_run`, `airflow_task_attempt` | silver | DAG run; task try (latest version) | in the product |
+| | `airflow_audit_log` | silver | audit log entry | in the product |
+| | `mv_airflow_run_day`, `_task_failure_day`, `_user_action_day`, `_failed_run` | gold views | day and dimension; failed run | refreshed hourly |
+| `lineage` | `lineage_openlineage_event_s3_brz` | bronze | OpenLineage event file | in the product (source: 30 days) |
+| | `lineage_run`, `lineage_dataset`, `lineage_column` | silver | run; run, direction and dataset; run, column edge and transformation | in the product |
+| | `lineage_table_latest`, `lineage_column_latest` | gold tables | table written by Spark; its column | updated hourly, incrementally |
+| | `mv_lineage_table_edge_day`, `_column_edge_day`, `_run_day` | gold views | day and edge; day and app | refreshed hourly |
+
+Every environment loads the platform-wide records (one StarRocks, one Polaris, one Airflow, one lineage bucket) into its own namespace, so each holds every product's activity: filter on `data_product` / `environment` (or `catalog`, `product`, `environment` for lineage; `lakehouse` is production, `lakehouse_uat` uat, `lakehouse_dev` dev).
+
+## Using the data
+
+**Where**: in StarRocks (DBeaver or any MySQL client, or `lakehouse_starrocks.connect()` in Jupyter) as an owner or developer of this product, through the Polaris catalog of the environment: `lakehouse.audit_lh.<table>` (production), `lakehouse_uat.audit_lhuat.<table>`, `lakehouse_dev.audit_lhdev.<table>`; or with Spark in Jupyter. Analysts query the production views in the MV database `audit_lh` in `default_catalog`. The examples below use production and were run against real data.
+
+**Who read a table** (StarRocks statements):
+```sql
+SELECT user, actor_type, statement_category, count(*) AS statements, max(event_time) AS last_seen
+FROM lakehouse.audit_lh.starrocks_audit_table_access
+WHERE ref_table = 'tpch_orders' AND event_date >= current_date() - INTERVAL 7 DAY
+GROUP BY user, actor_type, statement_category ORDER BY statements DESC;
+```
+
+**Who wrote a table** (Iceberg commits from Spark, with the Spark application):
+```sql
+SELECT event_time, principal, engine, operation, added_records, get_json_string(metadata, '$.app-id') AS app_id
+FROM lakehouse.audit_lh.polaris_commit_report
+WHERE catalog_name = 'lakehouse' AND namespace = 'default_lh' AND table_name = 'tpch_orders'
+ORDER BY event_time DESC LIMIT 20;
+```
+
+**Failed runs and their failed tries** (last day):
+```sql
+SELECT dag_id, run_id, state, run_after, duration_seconds FROM lakehouse.audit_lh.airflow_dag_run
+WHERE failed AND event_date >= current_date() - INTERVAL 1 DAY ORDER BY run_after DESC;
+
+SELECT dag_id, task_id, try_number, state, duration_seconds FROM lakehouse.audit_lh.airflow_task_attempt
+WHERE failed AND event_date >= current_date() - INTERVAL 1 DAY ORDER BY start_date DESC;
+```
+
+**Slowest queries** (masked SQL only):
+```sql
+SELECT event_time, user, statement_category, query_time_ms, scan_rows, sql_masked FROM lakehouse.audit_lh.starrocks_audit_event
+WHERE is_query AND event_date >= current_date() - INTERVAL 1 DAY ORDER BY query_time_ms DESC LIMIT 20;
+```
+
+**What a workflow writes, and from which tables** (latest lineage):
+```sql
+SELECT catalog, namespace, table_name, last_task_id, last_written_at, input_tables
+FROM lakehouse.audit_lh.lineage_table_latest
+WHERE last_dag_id = 'default-main-tpch_medallion' ORDER BY table_name;
+```
+
+**Where each column of a table comes from**:
+```sql
+SELECT column_name, input_columns, transformations FROM lakehouse.audit_lh.lineage_column_latest
+WHERE catalog = 'lakehouse' AND namespace = 'default_lh' AND table_name = 'tpch_orders' ORDER BY column_name;
+```
+
+### Joining sources
+
+| Join | On | Example |
+|---|---|---|
+| A Spark run and its Iceberg scans and commits | `lineage_run.application_id` = `get_json_string(polaris_scan_report.metadata, '$.app-id')` (same for commit reports) | below |
+| A Spark run and its Airflow task try | `lineage_run.root_dag_id`, `root_task_id` = `airflow_task_attempt.dag_id`, `task_id`, with `started_at` inside the try | below |
+| A row and the task that copied it | `copy_task` (`<dag_id>.<task_id>`; `bronze_ingestion` for rows loaded before 2026-12-02) = the Airflow task | `airflow_task_attempt` |
+| A person's or service's activity across engines | StarRocks `user`, Polaris `principal`, Airflow `triggering_user` / `actor`, with `actor_type` (`person`, `product_writer`, `platform_service`, `scheduler`) | |
+| A lineage write and its Iceberg commit | `lineage_dataset.snapshot_id` = `polaris_commit_report.snapshot_id` | |
+
+```sql
+-- A workflow's Spark runs with the scans they made
+SELECT r.app_name, r.root_task_id, s.table_name, s.result_data_files, s.total_file_size_bytes
+FROM lakehouse.audit_lh.lineage_run r
+JOIN lakehouse.audit_lh.polaris_scan_report s ON get_json_string(s.metadata, '$.app-id') = r.application_id
+WHERE r.run_level = 'application' AND r.root_dag_id = 'default-main-tpch_medallion'
+ORDER BY s.event_time DESC;
+
+-- Spark time inside each Airflow try
+SELECT r.root_task_id, r.state AS spark_state, r.duration_seconds AS spark_seconds, t.try_number, t.state AS task_state, t.duration_seconds AS task_seconds
+FROM lakehouse.audit_lh.lineage_run r
+JOIN lakehouse.audit_lh.airflow_task_attempt t
+  ON t.dag_id = r.root_dag_id AND t.task_id = r.root_task_id AND r.started_at BETWEEN t.start_date AND t.end_date
+WHERE r.run_level = 'application' AND r.root_dag_id = 'default-main-tpch_medallion'
+ORDER BY r.started_at DESC;
+```
+
+## Operating the product
+
+| Source | Load (Airflow, `audit-main-` / `audit-uat-`) | Views refresh | Catch-up after an outage | First deployment |
+|---|---|---|---|---|
+| `starrocks` | `starrocks_audit` at minute 20 | minute 35 | up to the staging table's 7 days | `starrocks_deploy` |
+| `polaris` | `polaris_audit` at minute 50 | minute 05 | up to 30 days | `polaris_deploy` |
+| `airflow` | `airflow_audit` at minute 35 | minute 45 | everything (Airflow keeps its rows) | `airflow_deploy` |
+| `lineage` | `lineage_audit` at minute 5 (bronze, silver, gold) | minute 15 | up to 30 days | `lineage_deploy` |
+
+- **Views** refresh hourly at their subproject's minute; a view whose source table doesn't exist yet is deployed by the next run after it does.
+- **Fresh load**: the manual `<project>_reset` workflows empty a subproject's tables and checkpoints ([details](#fresh-load-of-a-subproject-project_reset)).
+- **Reprocessing one silver table**: delete only its checkpoint (`<checkpoint_path>/<project>/<table or source>`); merges are idempotent.
+- **Failed runs**: each task retries once after 5 minutes; the next scheduled run catches up from its watermark or checkpoint. Runs that fail together after the machine slept with `The provided token has expired` need Polaris restarted (platform [Observability](https://github.com/cdiogo1979/opensource-lakehouse-infra/blob/main/docs/reference/observability.md#failures-after-the-machine-slept)).
+- **Known limits across sources**: StarRocks audit beyond 7 days is lost if the product stops pulling; Polaris doesn't record its `CHECK_EXISTS_TABLE` calls or a table-creating write's commit report; jobs that build DataFrames from fetched or generated rows (this product's bronze pulls, TPC-H bronze) have no upstream lineage; run arguments are as triggered (secret-named keys redacted).
 
 ## What lives where
 
@@ -388,7 +525,7 @@ There is one StarRocks instance, so every environment (prod, uat and dev) pulls 
 
 | Layer | Table or view | What it holds |
 |---|---|---|
-| bronze | `starrocks_audit_event_fe_brz` | The staging rows as pulled: `query_id`, `event_time` (UTC), `payload` (the row as canonical JSON, credentials redacted), `copied_at`, `copy_task` (`bronze_ingestion`). Append-only; a row can appear twice (the 30-minute lookback). Created by `deploy/deploy_bronze_table.py` (Parquet, partitioned by day). |
+| bronze | `starrocks_audit_event_fe_brz` | The staging rows as pulled: `query_id`, `event_time` (UTC), `payload` (the row as canonical JSON, credentials redacted), `copied_at`, `copy_task` (the Airflow task, see [`copy_task`](#fresh-load-of-a-subproject-project_reset)). Append-only; a row can appear twice (the 30-minute lookback). Created by `deploy/deploy_bronze_table.py` (Parquet, partitioned by day). |
 | silver | `starrocks_audit_event` | One row per event (`event_type` `query`, `connection` (login), `disconnection` (logout), or `unparsed`), keyed by `event_key` (the query ID, or a hash of the payload). User and actor type (`person`, `product_writer`, `platform_service`), statement category (`SELECT`, `DML`, `DDL`, `ADMIN`, `METADATA`, `SESSION`, `OTHER`), data product and environment, state and `failed`, timings and scan counts, `digest`, `sql_masked` (literals as `?`, comments removed), `sql_text` (full, credentials as `'***'`), `payload` (redacted). Partitioned by `event_date`. |
 | silver | `starrocks_audit_table_access` | One row per event and table its SQL names (best effort), with the table's data product and environment. |
 | gold | `mv_starrocks_user_day` | Queries, failures, scanned rows and bytes, query time per day, user, actor type, environment (metadata and session statements left out). |
