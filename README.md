@@ -153,6 +153,23 @@ WHERE r.run_level = 'application' AND r.root_dag_id = 'default-main-tpch_medalli
 ORDER BY r.started_at DESC;
 ```
 
+## Semantic models
+
+Each source has an [Apache Ossie](https://github.com/apache/ossie) `0.3.0.dev0` model (core spec only, no vendor extensions) in `semantic_models/<project>/<project>.yml`. A model describes the source's tables for a BI tool and an AI text-to-SQL agent: what each table and column means, how the tables join, the usual measures, and example questions with checked SQL.
+
+| Model | Tables | Joins | Measures (examples) |
+|---|---|---|---|
+| `audit_starrocks` | `starrocks_audit_event`, `starrocks_audit_table_access` | table access → event | queries, failed queries, failure rate, querying users, bytes scanned, query time, slow queries, logins, failed logins, table accesses |
+| `audit_polaris` | `polaris_catalog_event`, `polaris_scan_report`, `polaris_commit_report` | none (compare tables by catalog, namespace and name) | catalog calls and changes, scans, bytes planned, manifest skip rate, commits, records and bytes added and removed, retried commits |
+| `audit_airflow` | `airflow_dag_run`, `airflow_task_attempt`, `airflow_audit_log` | task try → run, log entry → run (`dag_id`, `run_id`) | runs, failed runs, success rate, run time, queue time, start delay, task tries, failed and retried tries, user actions |
+| `audit_lineage` | `lineage_run`, `lineage_dataset`, `lineage_column`, `lineage_table_latest`, `lineage_column_latest` | datasets and column edges → run; latest table → its last run; latest column → latest table | Spark sessions, failed sessions, Spark time, tables read and written, rows written, column edges, tables without inputs |
+
+- **For whom**: the silver tables and the lineage gold tables, which owners and developers read. Analysts, who read only the production views, aren't served by these models yet.
+- **Left out on purpose**: bronze tables, and the columns holding raw text or payloads (`payload`, `sql_text`, the lineage `sql`, `conf`, `command`, `extra`, `properties`, `metadata`, `filter_expression`). Their masked forms are in (`sql_masked`, `filter_masked`, `conf_argument_names`). This keeps an agent's prompts and answers on masked data; it isn't access control. Copy columns (`copy_task`, `first_copied_at`, `loaded_at`) are hidden fields.
+- **Joins across sources** (the Spark application ID with Polaris reports, lineage runs with Airflow tries, users across engines) are described in each model's `ai_context` text only: Ossie relationships stay inside one model. See [Joining sources](#joining-sources).
+- **Environments**: sources and example SQL name production (`lakehouse.audit_lh.<table>`); the platform rewrites that prefix to the environment's catalog and namespace when it deploys a model (uat from the `uat` branch, prod from `main`). Nothing deploys the models yet: that is the platform's semantic-model deployer.
+- **Changing a table**: add, rename or drop the column in the model too. `tests/semantic_models/` fails when a model and the table definitions in `notebooks/common/` differ, when a key isn't the table's merge key, or when a model names a raw text column. For the full Ossie checks (SQL parsing, references), run the Ossie validator from a clone of apache/ossie: `uv run validation/validate.py <path>/semantic_models/<project>/<project>.yml`.
+
 ## Operating the product
 
 | Source | Load (Airflow, `audit-main-` / `audit-uat-`) | Views refresh | Catch-up after an outage | First deployment |
@@ -260,8 +277,10 @@ materialized_views/        StarRocks materialized views, deployed by the platfor
   polaris/                   mv_polaris_table_read_day, _table_write_day, _catalog_change, _principal_day
   airflow/                   mv_airflow_run_day, _task_failure_day, _user_action_day, _failed_run
   lineage/                   mv_lineage_table_edge_day, _column_edge_day, _run_day
+semantic_models/           Semantic models as Apache Ossie documents, one per subproject (<project>/<project>.yml)
+  ossie-schema.json          pinned Ossie 0.3.0.dev0 JSON schema, used by the tests
 configs/                   Non-secret settings: dev.yml, uat.yml, prod.yml, optional <product>/<env>.yml
-tests/                     pytest and Hypothesis tests: workload_foundation/ (shared helpers), starrocks/, polaris/, airflow/, lineage/
+tests/                     pytest and Hypothesis tests: workload_foundation/ (shared helpers), starrocks/, polaris/, airflow/, lineage/, semantic_models/
 scripts/code_quality.sh    lint, flake8, bandit (used by CI)
 Jenkinsfile                CI checks (no deployment)
 requirements.txt           Extra Python packages for the workload code, on top of the platform's set (none today)
@@ -535,6 +554,7 @@ There is one StarRocks instance, so every environment (prod, uat and dev) pulls 
 | gold | `mv_starrocks_login_day` | Successful and failed logins per day, user and client address (empty if the audit log records no connection events). |
 
 - **Access**: owners and developers read the namespace, including `sql_text`; analysts read only the production MV database, whose views never select `sql_text` or `payload`.
+- **Semantic model**: `semantic_models/starrocks/starrocks.yml` (`audit_starrocks`); see [Semantic models](#semantic-models).
 - **Which product an event belongs to**: the session database (`<product>_lh`, `_lhuat`, `_lhdev`, namespace or MV database) first; otherwise the single product among the tables it names, or `multiple`.
 - **Retention**: nothing deletes rows from bronze or silver. Only the slow/failed view keeps 30 days.
 - **Shared logic**: `notebooks/common/audit_sql.py` (pure Python, tested with examples and Hypothesis properties in `tests/starrocks/`).
@@ -574,6 +594,7 @@ There is one Polaris, so every environment (prod, uat and dev) pulls the same re
 | gold | `mv_polaris_principal_day` | Calls, attempts and incomplete calls per day, principal, actor type, product, environment and category. |
 
 - **Access**: owners and developers read the namespace; analysts read only the production MV database, whose views never select `payload`, `properties`, `metadata`, `filter_expression` or `filter_masked`.
+- **Semantic model**: `semantic_models/polaris/polaris.yml` (`audit_polaris`); see [Semantic models](#semantic-models).
 - **Connection**: the platform's `lakehouse_starrocks.connect()`, as for `starrocks`; the product file's `platform_sources.polaris_audit: read` gives the writer, owners and developers the catalog `polaris_audit` (config `polaris_audit_source`).
 - **Shared logic**: `notebooks/common/polaris_audit.py` (pure Python, reusing `audit_sql`'s actors and scope; tested with examples and Hypothesis properties in `tests/polaris/`).
 - **First deployment**: after the platform intent, run `audit-uat-polaris_deploy` (then `audit-main-...`) to create bronze; `polaris_audit` then runs hourly and the views are deployed with the bundle. In dev (Jupyter): `deploy/deploy_bronze_tables.py`, `bronze/bronze_ingestion.py`, `silver/silver_processing.py`.
@@ -605,6 +626,7 @@ There is one Airflow, so every environment (prod, uat and dev) pulls the same re
 | gold | `mv_airflow_failed_run` | One row per failed run, with argument names (never values) and the tasks with a failed try. |
 
 - **Access**: owners and developers read the namespace; analysts read only the production MV database, whose views never select `conf`, `extra`, `command`, hostnames or `payload`.
+- **Semantic model**: `semantic_models/airflow/airflow.yml` (`audit_airflow`); see [Semantic models](#semantic-models).
 - **Connection**: the platform's `lakehouse_starrocks.connect()`, as for `starrocks`; the product file's `platform_sources.airflow_audit: read` gives the writer, owners and developers the catalog `airflow_audit` (config `airflow_audit_source`).
 - **Latest version**: runs and tries change while they run, so silver upserts them on their natural key (run id; DAG, run, task, map index and try number), replacing a row only with a newer `updated_at`. `event_date` (the partition: the day the run was due, or the try's first known time) is set once and never updated.
 - **Shared logic**: `notebooks/common/airflow_audit.py` (pure Python, reusing `audit_sql`'s actors and `polaris_audit`'s redaction; tested with examples and Hypothesis properties in `tests/airflow/`).
@@ -639,6 +661,7 @@ There is one platform bucket, so every environment (prod, uat and dev) reads the
 | gold | `mv_lineage_run_day` | Spark application runs per day, product, environment, Airflow DAG and app name: completed, failed and unfinished runs, average and longest duration. |
 
 - **Access**: owners and developers read the namespace; analysts read only the production MV database, whose views never select `sql`, `payload`, users or application IDs.
+- **Semantic model**: `semantic_models/lineage/lineage.yml` (`audit_lineage`); see [Semantic models](#semantic-models).
 - **Source**: the product file's `platform_sources.spark_lineage: read` makes the platform mount a read-only key for the bucket in this product's Airflow runs and its owners' and developers' Jupyter servers; the platform's Spark session sets it for that bucket only (config `lineage_source`).
 - **Joins**: `lineage_run.application_id` is the `app-id` of the Polaris scan and commit reports (`polaris`); `root_dag_id`, `root_task_id` match `airflow_task_attempt` (`airflow`); `lineage_dataset.snapshot_id` matches Polaris commit reports.
 - **Merges**: a run's events arrive in parts (START, RUNNING, COMPLETE): silver keeps the earliest start, the latest end, the most advanced state and every value once known; datasets keep newer values without blanking known ones; `event_date` (the partition: the day in the object key) is set once. Replays and reordered events give the same rows.

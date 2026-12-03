@@ -1,0 +1,632 @@
+# yaml-language-server: $schema=../ossie-schema.json
+# StarRocks query audit: every statement, login and logout on the shared StarRocks instance, as an Apache
+# Ossie 0.3.0.dev0 document (core spec only). Owners and developers of the audit product (and an AI agent
+# acting for them) query these silver tables; analysts see only the production views mv_starrocks_*.
+# Sources name production (lakehouse.audit_lh); the platform rewrites that prefix per environment, in
+# dataset sources and in the example SQL. Columns with raw text (sql_text, payload) are left out on purpose.
+version: "0.3.0.dev0"
+name: audit_starrocks
+description: >-
+  Who ran what on StarRocks: every SQL statement, login and logout on the platform's single StarRocks instance (all
+  data products and environments), with the user and kind of actor, the data product and environment it touched,
+  its outcome, cost and timing, and the tables each statement names. Loaded every hour from StarRocks's audit log.
+ai_context:
+  instructions: >-
+    StarRocks SQL. Filter queries with event_type = 'query'; the views and most questions also leave out statement_category
+    METADATA and SESSION (SHOW, USE, SET). Filter on event_date for time ranges (the partition). Every environment's
+    copy holds the whole platform's activity: use data_product and environment to scope to a product. Only sql_masked
+    (literals as ?) is modelled; never ask for full SQL. Other audit sources join by name: the same user is a Polaris
+    principal (audit_polaris) and an Airflow triggering_user or actor (audit_airflow); actor_type uses the same
+    codes everywhere.
+  examples:
+  - |-
+    Who read the table tpch_orders in the last 7 days?
+    SELECT user, actor_type, statement_category, count(*) AS statements, max(event_time) AS last_seen
+    FROM lakehouse.audit_lh.starrocks_audit_table_access
+    WHERE ref_table = 'tpch_orders' AND event_date >= current_date() - INTERVAL 7 DAY
+    GROUP BY user, actor_type, statement_category ORDER BY statements DESC
+  - |-
+    What were the 20 slowest queries yesterday and today?
+    SELECT event_time, user, statement_category, query_time_ms, scan_rows, sql_masked
+    FROM lakehouse.audit_lh.starrocks_audit_event
+    WHERE is_query AND event_date >= current_date() - INTERVAL 1 DAY
+    ORDER BY query_time_ms DESC LIMIT 20
+  - |-
+    How many queries and failed queries ran per data product and environment in the last 30 days?
+    SELECT data_product, environment, count(*) AS queries, sum(CASE WHEN failed THEN 1 ELSE 0 END) AS failed_queries,
+           count(DISTINCT user) AS users
+    FROM lakehouse.audit_lh.starrocks_audit_event
+    WHERE event_type = 'query' AND data_product IS NOT NULL AND event_date >= current_date() - INTERVAL 30 DAY
+    GROUP BY data_product, environment ORDER BY queries DESC
+  - |-
+    Which users had failed logins this week, and from where?
+    SELECT user, client_ip, count(*) AS failed_logins, max(event_time) AS last_failure
+    FROM lakehouse.audit_lh.starrocks_audit_event
+    WHERE event_type = 'connection' AND failed AND event_date >= current_date() - INTERVAL 7 DAY
+    GROUP BY user, client_ip ORDER BY failed_logins DESC
+  - |-
+    Which statement shapes failed most often in the last 7 days, with their error codes?
+    SELECT digest, error_code, any_value(sql_masked) AS example_sql, count(*) AS failures, count(DISTINCT user) AS users
+    FROM lakehouse.audit_lh.starrocks_audit_event
+    WHERE event_type = 'query' AND failed AND event_date >= current_date() - INTERVAL 7 DAY
+    GROUP BY digest, error_code ORDER BY failures DESC LIMIT 20
+
+datasets:
+
+- name: starrocks_audit_event
+  source: lakehouse.audit_lh.starrocks_audit_event
+  primary_key: [event_key]
+  description: >-
+    One row per StarRocks audit event: a SQL statement, a login or a logout, with its user, scope, outcome, cost
+    and masked SQL.
+  ai_context:
+    instructions: >-
+      Fact table, one row per audit event (statement, login or logout). event_type codes: query = a SQL statement,
+      connection = login, disconnection = logout, unparsed = an audit row that couldn't be read (left out of every
+      metric).
+    synonyms: [queries, statements, StarRocks audit log, query log]
+  fields:
+  - name: event_key
+    expression:
+      sql: event_key
+    display_name: Event
+    description: 'The event''s key: the StarRocks query ID, or a hash of the audit row when it has none.'
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: [query id]
+  - name: event_type
+    expression:
+      sql: event_type
+    display_name: Event type
+    description: 'What the event is: a statement, a login or a logout.'
+    datatype: String
+    dimension: {}
+    ai_context:
+      instructions: >-
+        event_type codes: query = a SQL statement, connection = login, disconnection = logout, unparsed = an audit
+        row that couldn't be read (left out of every metric).
+  - name: event_time
+    expression:
+      sql: event_time
+    display_name: Event time
+    description: When the statement ended or the login happened (UTC).
+    datatype: DateTime
+    dimension: {}
+  - name: event_date
+    expression:
+      sql: event_date
+    display_name: Event date
+    description: Day of the event (UTC); the table's partition.
+    datatype: Date
+    dimension: {}
+    ai_context:
+      synonyms: [day, date]
+  - name: user
+    expression:
+      sql: user
+    display_name: User
+    description: The StarRocks user, normalized (LDAP name for people, srv-... for service users).
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: [who, user name, login]
+  - name: authorized_user
+    expression:
+      sql: authorized_user
+    display_name: Authorized user
+    description: The identity StarRocks authorized the statement as, normalized.
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: actor_type
+    expression:
+      sql: actor_type
+    display_name: Actor type
+    description: What kind of actor the user is.
+    datatype: String
+    dimension: {}
+    ai_context:
+      instructions: >-
+        actor_type codes: person (a human login), product_writer (a data product's service user srv-<product>-writer),
+        platform_service (platform services such as Metabase or the reconcilers), unknown.
+  - name: client_ip
+    expression:
+      sql: client_ip
+    display_name: Client address
+    description: IP address the client connected from.
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: fe_host
+    expression:
+      sql: fe_host
+    display_name: Frontend
+    description: The StarRocks frontend that handled the event.
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: catalog
+    expression:
+      sql: catalog
+    display_name: Session catalog
+    description: The session's current catalog.
+    datatype: String
+    dimension: {}
+  - name: database
+    expression:
+      sql: database
+    display_name: Session database
+    description: The session's current database.
+    datatype: String
+    dimension: {}
+  - name: data_product
+    expression:
+      sql: data_product
+    display_name: Data product
+    description: >-
+      The data product the event belongs to, or multiple. Derived from the session database or the tables named:
+      a product's namespace or MV database <product>_lh (prod), <product>_lhuat (uat), <product>_lhdev (dev).
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: [product]
+  - name: environment
+    expression:
+      sql: environment
+    display_name: Environment
+    description: >-
+      prod, uat, dev, multiple, or empty when unknown. Derived from the session database or the tables named: a
+      product's namespace or MV database <product>_lh (prod), <product>_lhuat (uat), <product>_lhdev (dev).
+    datatype: String
+    dimension: {}
+  - name: statement_category
+    expression:
+      sql: statement_category
+    display_name: Statement category
+    description: Kind of SQL statement.
+    datatype: String
+    dimension: {}
+    ai_context:
+      instructions: >-
+        statement_category codes (by the statement's first keyword): SELECT (SELECT, VALUES, TABLE), DML (INSERT,
+        UPDATE, DELETE, MERGE, REPLACE, LOAD, TRUNCATE, EXPORT), DDL (CREATE, ALTER, DROP, RENAME, REFRESH, CANCEL,
+        ANALYZE, SUBMIT, RECOVER), ADMIN (GRANT, REVOKE, ADMIN, KILL, INSTALL, UNINSTALL), METADATA (SHOW, DESC,
+        DESCRIBE, EXPLAIN), SESSION (SET, USE), OTHER; null for logins and logouts.
+  - name: query_type
+    expression:
+      sql: query_type
+    display_name: Query type
+    description: StarRocks's own query type (query, slow_query, ...).
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: is_query
+    expression:
+      sql: is_query
+    display_name: Is a query
+    description: StarRocks's flag for statements that read data.
+    datatype: Boolean
+    dimension: {}
+  - name: state
+    expression:
+      sql: state
+    display_name: State
+    description: 'Outcome reported by StarRocks: EOF or OK for success, ERR for an error.'
+    datatype: String
+    dimension: {}
+  - name: failed
+    expression:
+      sql: failed
+    display_name: Failed
+    description: True when the statement or login failed.
+    datatype: Boolean
+    dimension: {}
+  - name: error_code
+    expression:
+      sql: error_code
+    display_name: Error code
+    description: StarRocks error code of a failed statement.
+    datatype: String
+    dimension: {}
+  - name: query_time_ms
+    expression:
+      sql: query_time_ms
+    display_name: Query time (ms)
+    description: Wall time of the statement in milliseconds.
+    datatype: Integer
+    ai_context:
+      synonyms: [duration, runtime]
+    extended_metadata:
+      default_aggregation: sum
+  - name: scan_rows
+    expression:
+      sql: scan_rows
+    display_name: Rows scanned
+    description: Rows the statement scanned.
+    datatype: Integer
+    extended_metadata:
+      default_aggregation: sum
+  - name: scan_bytes
+    expression:
+      sql: scan_bytes
+    display_name: Bytes scanned
+    description: Bytes the statement scanned.
+    datatype: Integer
+    extended_metadata:
+      default_aggregation: sum
+  - name: return_rows
+    expression:
+      sql: return_rows
+    display_name: Rows returned
+    description: Rows returned to the client.
+    datatype: Integer
+    extended_metadata:
+      default_aggregation: sum
+  - name: cpu_cost_ns
+    expression:
+      sql: cpu_cost_ns
+    display_name: CPU time (ns)
+    description: CPU time of the statement in nanoseconds.
+    datatype: Integer
+    extended_metadata:
+      default_aggregation: sum
+  - name: mem_cost_bytes
+    expression:
+      sql: mem_cost_bytes
+    display_name: Memory (bytes)
+    description: Peak memory of the statement in bytes.
+    datatype: Integer
+    extended_metadata:
+      default_aggregation: max
+  - name: digest
+    expression:
+      sql: digest
+    display_name: Digest
+    description: >-
+      StarRocks's fingerprint of the statement shape: equal for statements that differ only in literals.
+    datatype: String
+    dimension: {}
+  - name: sql_masked
+    expression:
+      sql: sql_masked
+    display_name: SQL (masked)
+    description: The statement with every literal replaced by ? and comments removed.
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: [query text, sql]
+  - name: copy_task
+    expression:
+      sql: copy_task
+    display_name: Copy task
+    description: >-
+      The writer of the bronze row: the Airflow task `<dag_id>.<task_id>`, or `jupyter.<notebook>`.
+    datatype: String
+    dimension:
+      is_time: false
+    extended_metadata:
+      hidden: true
+  - name: first_copied_at
+    expression:
+      sql: first_copied_at
+    display_name: First copied at
+    description: When the bronze task first copied the source row (UTC).
+    datatype: DateTime
+    dimension:
+      is_time: false
+    extended_metadata:
+      hidden: true
+  - name: loaded_at
+    expression:
+      sql: loaded_at
+    display_name: Loaded at
+    description: When the row was last written to this table (UTC).
+    datatype: DateTime
+    dimension:
+      is_time: false
+    extended_metadata:
+      hidden: true
+  metrics:
+  - name: queries
+    expression:
+      sql: COUNT(CASE WHEN event_type = 'query' THEN 1 END)
+    display_name: Queries
+    description: >-
+      Number of SQL statements (all categories; filter statement_category to leave out METADATA and SESSION).
+    datatype: Integer
+    ai_context:
+      synonyms: [statements, query count]
+    extended_metadata:
+      group_labels: [Queries]
+  - name: failed_queries
+    expression:
+      sql: COUNT(CASE WHEN event_type = 'query' AND failed THEN 1 END)
+    display_name: Failed queries
+    description: SQL statements that ended in an error.
+    datatype: Integer
+    ai_context:
+      synonyms: [errors, query errors]
+    extended_metadata:
+      group_labels: [Queries]
+      desired_direction: lower_is_better
+  - name: query_failure_rate
+    expression:
+      sql: >-
+        COUNT(CASE WHEN event_type = 'query' AND failed THEN 1 END) / NULLIF(COUNT(CASE WHEN event_type = 'query'
+        THEN 1 END), 0)
+    display_name: Query failure rate
+    description: Share of SQL statements that failed (0 to 1).
+    datatype: Float
+    ai_context:
+      synonyms: [error rate]
+    extended_metadata:
+      group_labels: [Queries]
+      desired_direction: lower_is_better
+  - name: query_users
+    expression:
+      sql: COUNT(DISTINCT CASE WHEN event_type = 'query' THEN user END)
+    display_name: Querying users
+    description: Distinct users who ran SQL statements.
+    datatype: Integer
+    ai_context:
+      synonyms: [active users, users]
+    extended_metadata:
+      group_labels: [Queries]
+  - name: scanned_rows
+    expression:
+      sql: SUM(CASE WHEN event_type = 'query' THEN scan_rows END)
+    display_name: Rows scanned
+    description: Rows scanned by SQL statements.
+    datatype: Integer
+    extended_metadata:
+      group_labels: [Cost]
+  - name: scanned_bytes
+    expression:
+      sql: SUM(CASE WHEN event_type = 'query' THEN scan_bytes END)
+    display_name: Bytes scanned
+    description: Bytes scanned by SQL statements.
+    datatype: Integer
+    ai_context:
+      synonyms: [data scanned, volume read]
+    extended_metadata:
+      group_labels: [Cost]
+  - name: returned_rows
+    expression:
+      sql: SUM(CASE WHEN event_type = 'query' THEN return_rows END)
+    display_name: Rows returned
+    description: Rows returned to clients.
+    datatype: Integer
+    extended_metadata:
+      group_labels: [Cost]
+  - name: cpu_seconds
+    expression:
+      sql: SUM(CASE WHEN event_type = 'query' THEN cpu_cost_ns END) / 1000000000.0
+    display_name: CPU time (s)
+    description: CPU time of SQL statements in seconds.
+    datatype: Float
+    extended_metadata:
+      group_labels: [Cost]
+  - name: total_query_seconds
+    expression:
+      sql: SUM(CASE WHEN event_type = 'query' THEN query_time_ms END) / 1000.0
+    display_name: Query time (s)
+    description: Total wall time of SQL statements in seconds.
+    datatype: Float
+    extended_metadata:
+      group_labels: [Time]
+  - name: average_query_ms
+    expression:
+      sql: AVG(CASE WHEN event_type = 'query' THEN query_time_ms END)
+    display_name: Average query time (ms)
+    description: Average wall time of a SQL statement in milliseconds.
+    datatype: Float
+    ai_context:
+      synonyms: [average latency, mean query time]
+    extended_metadata:
+      group_labels: [Time]
+      desired_direction: lower_is_better
+  - name: max_query_ms
+    expression:
+      sql: MAX(CASE WHEN event_type = 'query' THEN query_time_ms END)
+    display_name: Longest query time (ms)
+    description: Longest wall time of a SQL statement in milliseconds.
+    datatype: Integer
+    ai_context:
+      synonyms: [slowest query]
+    extended_metadata:
+      group_labels: [Time]
+  - name: slow_queries
+    expression:
+      sql: COUNT(CASE WHEN event_type = 'query' AND query_time_ms >= 60000 THEN 1 END)
+    display_name: Slow queries
+    description: SQL statements that ran 60 seconds or more.
+    datatype: Integer
+    extended_metadata:
+      group_labels: [Time]
+      desired_direction: lower_is_better
+  - name: max_memory_bytes
+    expression:
+      sql: MAX(CASE WHEN event_type = 'query' THEN mem_cost_bytes END)
+    display_name: Peak memory (bytes)
+    description: Highest peak memory of a SQL statement.
+    datatype: Integer
+    extended_metadata:
+      group_labels: [Cost]
+  - name: logins
+    expression:
+      sql: COUNT(CASE WHEN event_type = 'connection' AND NOT failed THEN 1 END)
+    display_name: Logins
+    description: Successful logins.
+    datatype: Integer
+    ai_context:
+      synonyms: [connections, sign-ins]
+    extended_metadata:
+      group_labels: [Logins]
+  - name: failed_logins
+    expression:
+      sql: COUNT(CASE WHEN event_type = 'connection' AND failed THEN 1 END)
+    display_name: Failed logins
+    description: Logins that failed (wrong password, unknown user, denied).
+    datatype: Integer
+    ai_context:
+      synonyms: [login failures, authentication failures]
+    extended_metadata:
+      group_labels: [Logins]
+      desired_direction: lower_is_better
+
+- name: starrocks_audit_table_access
+  source: lakehouse.audit_lh.starrocks_audit_table_access
+  primary_key: [event_key, ref_catalog, ref_database, ref_table]
+  description: >-
+    One row per SQL statement and table its text names (found by a tokenizer, best effort), with the table's data
+    product and environment.
+  ai_context:
+    instructions: >-
+      Fact table, one row per statement and referenced table. Use it for who read or changed a table; the statement's
+      outcome and cost are on starrocks_audit_event (join on event_key). ref_database is empty when the statement
+      didn't qualify the table and had no session database.
+    synonyms: [table accesses, table reads, table usage]
+  fields:
+  - name: event_key
+    expression:
+      sql: event_key
+    display_name: Event
+    description: The statement (starrocks_audit_event.event_key).
+    datatype: String
+    dimension: {}
+  - name: event_time
+    expression:
+      sql: event_time
+    display_name: Event time
+    description: When the statement ended (UTC).
+    datatype: DateTime
+    dimension: {}
+  - name: event_date
+    expression:
+      sql: event_date
+    display_name: Event date
+    description: Day of the statement (UTC); the table's partition.
+    datatype: Date
+    dimension: {}
+    ai_context:
+      synonyms: [day, date]
+  - name: user
+    expression:
+      sql: user
+    display_name: User
+    description: The StarRocks user who ran the statement.
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: [who, reader]
+  - name: actor_type
+    expression:
+      sql: actor_type
+    display_name: Actor type
+    description: What kind of actor the user is.
+    datatype: String
+    dimension: {}
+    ai_context:
+      instructions: >-
+        actor_type codes: person (a human login), product_writer (a data product's service user srv-<product>-writer),
+        platform_service (platform services such as Metabase or the reconcilers), unknown.
+  - name: statement_category
+    expression:
+      sql: statement_category
+    display_name: Statement category
+    description: 'Kind of SQL statement: SELECT reads, DML writes.'
+    datatype: String
+    dimension: {}
+    ai_context:
+      instructions: >-
+        statement_category codes (by the statement's first keyword): SELECT (SELECT, VALUES, TABLE), DML (INSERT,
+        UPDATE, DELETE, MERGE, REPLACE, LOAD, TRUNCATE, EXPORT), DDL (CREATE, ALTER, DROP, RENAME, REFRESH, CANCEL,
+        ANALYZE, SUBMIT, RECOVER), ADMIN (GRANT, REVOKE, ADMIN, KILL, INSTALL, UNINSTALL), METADATA (SHOW, DESC,
+        DESCRIBE, EXPLAIN), SESSION (SET, USE), OTHER; null for logins and logouts.
+  - name: ref_catalog
+    expression:
+      sql: ref_catalog
+    display_name: Table catalog
+    description: >-
+      Catalog of the table named (lowercase): lakehouse (prod), lakehouse_uat, lakehouse_dev, or default_catalog
+      for views.
+    datatype: String
+    dimension: {}
+  - name: ref_database
+    expression:
+      sql: ref_database
+    display_name: Table database
+    description: Database (namespace) of the table named, lowercase; empty when unknown.
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: [namespace, schema]
+  - name: ref_table
+    expression:
+      sql: ref_table
+    display_name: Table
+    description: Name of the table or view named, lowercase.
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: [table name, dataset]
+  - name: data_product
+    expression:
+      sql: data_product
+    display_name: Table's data product
+    description: >-
+      The data product that owns the table. Derived from the session database or the tables named: a product's namespace
+      or MV database <product>_lh (prod), <product>_lhuat (uat), <product>_lhdev (dev).
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: [product]
+  - name: environment
+    expression:
+      sql: environment
+    display_name: Table's environment
+    description: prod, uat or dev of the table, or empty when unknown.
+    datatype: String
+    dimension: {}
+  metrics:
+  - name: table_accesses
+    expression:
+      sql: COUNT(*)
+    display_name: Table accesses
+    description: 'Statement and table pairs: how often tables were named in SQL.'
+    datatype: Integer
+    ai_context:
+      synonyms: [accesses, table reads, table usage]
+    extended_metadata:
+      group_labels: [Table access]
+  - name: tables_accessed
+    expression:
+      sql: COUNT(DISTINCT CONCAT(ref_catalog, '.', COALESCE(ref_database, ''), '.', ref_table))
+    display_name: Tables accessed
+    description: Distinct tables named in SQL.
+    datatype: Integer
+    extended_metadata:
+      group_labels: [Table access]
+  - name: table_users
+    expression:
+      sql: COUNT(DISTINCT user)
+    display_name: Table users
+    description: Distinct users who named the tables in SQL.
+    datatype: Integer
+    ai_context:
+      synonyms: [readers, distinct readers]
+    extended_metadata:
+      group_labels: [Table access]
+
+relationships:
+- name: table_access_event
+  from: starrocks_audit_table_access
+  to: starrocks_audit_event
+  from_columns: [event_key]
+  to_columns: [event_key]
+  cardinality: ManyToOne

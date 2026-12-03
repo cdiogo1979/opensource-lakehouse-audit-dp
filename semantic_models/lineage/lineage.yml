@@ -1,0 +1,1307 @@
+# yaml-language-server: $schema=../ossie-schema.json
+# Spark lineage: the tables and columns every Spark session reads and writes, as an Apache Ossie 0.3.0.dev0
+# document (core spec only). Owners and developers of the audit product (and an AI agent acting for them)
+# query these silver and gold tables; analysts see only the production views mv_lineage_*.
+# Sources name production (lakehouse.audit_lh); the platform rewrites that prefix per environment, in dataset
+# sources and in the example SQL. The run's SQL text (sql) is left out on purpose.
+version: "0.3.0.dev0"
+name: audit_lineage
+description: >-
+  Where data comes from: the tables and columns every Spark session (Airflow tasks and Jupyter, every data product)
+  reads and writes, from OpenLineage events, with the Airflow DAG and task that ran it, the Spark application, timings
+  and outcome, and the latest lineage of every table Spark writes. Loaded every hour; the event bucket keeps 30
+  days, the gold tables keep each table's latest write.
+ai_context:
+  instructions: >-
+    StarRocks SQL. For current lineage (what feeds a table or a column now) use the gold tables lineage_table_latest
+    and lineage_column_latest; for history and per-run detail use lineage_run, lineage_dataset and lineage_column.
+    Spark sessions are runs with run_level = 'application'; their actions (each write or SQL statement) are runs
+    with run_level = 'action' whose root is the application. Leave out self_reference rows for edges (a MERGE target
+    read as its own input). Tables: catalog lakehouse = prod, lakehouse_uat = uat, lakehouse_dev = dev; namespaces
+    <product>_lh, _lhuat, _lhdev. product and environment are those of the Spark session that ran (from the event's
+    storage key), not of the table. Filter on event_date for time ranges. Other audit sources: application_id is
+    the Spark app-id in Polaris scan and commit reports (audit_polaris); root_dag_id, root_task_id with started_at
+    inside the try's start_date and end_date match airflow_task_attempt (audit_airflow); lineage_dataset.snapshot_id
+    matches Polaris commit snapshot_id.
+  examples:
+  - |-
+    What does the production workflow tpch_medallion write, and from which tables?
+    SELECT catalog, namespace, table_name, last_task_id, last_written_at, input_tables
+    FROM lakehouse.audit_lh.lineage_table_latest
+    WHERE last_dag_id = 'default-main-tpch_medallion' ORDER BY table_name
+  - |-
+    Where does each column of the production table tpch_orders come from?
+    SELECT column_name, input_columns, transformations FROM lakehouse.audit_lh.lineage_column_latest
+    WHERE catalog = 'lakehouse' AND namespace = 'default_lh' AND table_name = 'tpch_orders' ORDER BY column_name
+  - |-
+    How much Spark time did each Airflow DAG use in the last 7 days, and how many sessions failed?
+    SELECT root_dag_id, count(*) AS sessions, sum(CASE WHEN state IN ('FAIL', 'ABORT') THEN 1 ELSE 0 END) AS failed_sessions,
+           sum(duration_seconds) AS spark_seconds
+    FROM lakehouse.audit_lh.lineage_run
+    WHERE run_level = 'application' AND root_dag_id IS NOT NULL AND event_date >= current_date() - INTERVAL 7 DAY
+    GROUP BY root_dag_id ORDER BY spark_seconds DESC
+  - |-
+    Which tables written by Spark have no upstream table?
+    SELECT catalog, namespace, table_name, last_dag_id, last_task_id, last_written_at
+    FROM lakehouse.audit_lh.lineage_table_latest
+    WHERE input_table_count = 0 ORDER BY catalog, namespace, table_name
+  - |-
+    Which tables are written from the production bronze table tpch_orders_db_brz (downstream), per day?
+    SELECT o.event_date, o.catalog, o.namespace, o.table_name, count(DISTINCT o.run_id) AS runs
+    FROM lakehouse.audit_lh.lineage_dataset o
+    JOIN lakehouse.audit_lh.lineage_dataset i ON i.run_id = o.run_id AND i.direction = 'input' AND NOT i.self_reference
+    WHERE o.direction = 'output' AND o.table_name IS NOT NULL
+      AND i.catalog = 'lakehouse' AND i.namespace = 'default_lh' AND i.table_name = 'tpch_orders_db_brz'
+    GROUP BY o.event_date, o.catalog, o.namespace, o.table_name ORDER BY o.event_date DESC
+
+datasets:
+
+- name: lineage_run
+  source: lakehouse.audit_lh.lineage_run
+  primary_key: [run_id]
+  description: >-
+    One row per OpenLineage run: a Spark session (application run) or one action in it (a write or SQL statement),
+    with its Airflow DAG and task, Spark application, final state and timings.
+  ai_context:
+    instructions: >-
+      Fact table, one row per run. Count Spark sessions with run_level = 'application'. root_dag_id and root_task_id
+      are empty for Jupyter sessions. state codes: START, RUNNING (not finished), COMPLETE (succeeded), FAIL, ABORT
+      (failed).
+    synonyms: [Spark runs, Spark jobs, Spark applications, runs]
+  fields:
+  - name: run_id
+    expression:
+      sql: run_id
+    display_name: Run
+    description: The OpenLineage run ID.
+    datatype: String
+    dimension: {}
+  - name: event_date
+    expression:
+      sql: event_date
+    display_name: Event date
+    description: Day of the event file (UTC); the table's partition.
+    datatype: Date
+    dimension: {}
+    ai_context:
+      synonyms: &id001 [day, date]
+  - name: product
+    expression:
+      sql: product
+    display_name: Data product
+    description: The data product of the Spark session (from the event's storage key).
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: &id002 [data product]
+  - name: environment
+    expression:
+      sql: environment
+    display_name: Environment
+    description: prod, uat or dev of the Spark session.
+    datatype: String
+    dimension: {}
+  - name: root_run_id
+    expression:
+      sql: root_run_id
+    display_name: Root run
+    description: 'The run ID in the event''s storage key: the Airflow task try or Jupyter session.'
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: job_namespace
+    expression:
+      sql: job_namespace
+    display_name: Job namespace
+    description: The OpenLineage job namespace.
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: job_name
+    expression:
+      sql: job_name
+    display_name: Job
+    description: The OpenLineage job name.
+    datatype: String
+    dimension: {}
+  - name: run_level
+    expression:
+      sql: run_level
+    display_name: Run level
+    description: application (a Spark session) or action (a write or statement in it).
+    datatype: String
+    dimension: {}
+    ai_context:
+      instructions: 'run_level codes: application, action.'
+  - name: job_type
+    expression:
+      sql: job_type
+    display_name: Job type
+    description: OpenLineage job type, such as APPLICATION, JOB, SQL_JOB.
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: processing_type
+    expression:
+      sql: processing_type
+    display_name: Processing type
+    description: BATCH or STREAMING.
+    datatype: String
+    dimension: {}
+  - name: parent_run_id
+    expression:
+      sql: parent_run_id
+    display_name: Parent run
+    description: The run this action belongs to.
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: parent_job_name
+    expression:
+      sql: parent_job_name
+    display_name: Parent job
+    description: The job of the parent run.
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: root_job_name
+    expression:
+      sql: root_job_name
+    display_name: Root job
+    description: 'The root job: <dag_id>.<task_id> for Airflow tasks.'
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: root_dag_id
+    expression:
+      sql: root_dag_id
+    display_name: Airflow DAG
+    description: The Airflow DAG that ran the session; empty for Jupyter.
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: [dag, workflow]
+  - name: root_task_id
+    expression:
+      sql: root_task_id
+    display_name: Airflow task
+    description: The Airflow task that ran the session; empty for Jupyter.
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: [task]
+  - name: application_id
+    expression:
+      sql: application_id
+    display_name: Spark application
+    description: The Spark application ID (also in Polaris reports as app-id).
+    datatype: String
+    dimension: {}
+  - name: app_name
+    expression:
+      sql: app_name
+    display_name: App name
+    description: The Spark application name.
+    datatype: String
+    dimension: {}
+  - name: spark_user
+    expression:
+      sql: spark_user
+    display_name: Spark user
+    description: The OS user Spark ran as.
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: spark_version
+    expression:
+      sql: spark_version
+    display_name: Spark version
+    description: Spark version.
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: openlineage_version
+    expression:
+      sql: openlineage_version
+    display_name: OpenLineage version
+    description: OpenLineage library version.
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: state
+    expression:
+      sql: state
+    display_name: State
+    description: The run's latest state.
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: [status, outcome]
+      instructions: 'state codes: START, RUNNING (not finished), COMPLETE (succeeded), FAIL, ABORT (failed).'
+  - name: state_rank
+    expression:
+      sql: state_rank
+    display_name: State rank
+    description: 'Progress of the state: 1 START, 2 RUNNING, 3 finished (COMPLETE, FAIL, ABORT).'
+    datatype: Integer
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: state_time
+    expression:
+      sql: state_time
+    display_name: State time
+    description: When the latest state was reported (UTC).
+    datatype: DateTime
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: started_at
+    expression:
+      sql: started_at
+    display_name: Started at
+    description: Earliest start reported (UTC).
+    datatype: DateTime
+    dimension: {}
+  - name: ended_at
+    expression:
+      sql: ended_at
+    display_name: Ended at
+    description: Latest finish reported (UTC).
+    datatype: DateTime
+    dimension: {}
+  - name: duration_seconds
+    expression:
+      sql: duration_seconds
+    display_name: Duration (s)
+    description: Run time in seconds.
+    datatype: Float
+    ai_context:
+      synonyms: [runtime]
+    extended_metadata:
+      default_aggregation: avg
+  - name: first_copied_at
+    expression:
+      sql: first_copied_at
+    display_name: First copied at
+    description: When the bronze task first copied the source row (UTC).
+    datatype: DateTime
+    dimension:
+      is_time: false
+    extended_metadata:
+      hidden: true
+  - name: loaded_at
+    expression:
+      sql: loaded_at
+    display_name: Loaded at
+    description: When the row was last written to this table (UTC).
+    datatype: DateTime
+    dimension:
+      is_time: false
+    extended_metadata:
+      hidden: true
+  - name: copy_task
+    expression:
+      sql: copy_task
+    display_name: Copy task
+    description: >-
+      The writer of the bronze row: the Airflow task `<dag_id>.<task_id>`, or `jupyter.<notebook>`.
+    datatype: String
+    dimension:
+      is_time: false
+    extended_metadata:
+      hidden: true
+  metrics:
+  - name: spark_sessions
+    expression:
+      sql: COUNT(CASE WHEN run_level = 'application' THEN 1 END)
+    display_name: Spark sessions
+    description: Spark application runs.
+    datatype: Integer
+    ai_context:
+      synonyms: [Spark runs, Spark jobs, applications]
+    extended_metadata:
+      group_labels: [Runs]
+  - name: failed_sessions
+    expression:
+      sql: COUNT(CASE WHEN run_level = 'application' AND state IN ('FAIL', 'ABORT') THEN 1 END)
+    display_name: Failed Spark sessions
+    description: Spark application runs that failed or were aborted.
+    datatype: Integer
+    extended_metadata:
+      group_labels: [Runs]
+      desired_direction: lower_is_better
+  - name: unfinished_sessions
+    expression:
+      sql: COUNT(CASE WHEN run_level = 'application' AND state_rank < 3 THEN 1 END)
+    display_name: Unfinished Spark sessions
+    description: Spark application runs with no finish reported (running, or killed without an event).
+    datatype: Integer
+    extended_metadata:
+      group_labels: [Runs]
+  - name: average_session_seconds
+    expression:
+      sql: AVG(CASE WHEN run_level = 'application' THEN duration_seconds END)
+    display_name: Average Spark session time (s)
+    description: Average Spark session run time in seconds.
+    datatype: Float
+    extended_metadata:
+      group_labels: [Runs]
+      desired_direction: lower_is_better
+  - name: spark_seconds
+    expression:
+      sql: SUM(CASE WHEN run_level = 'application' THEN duration_seconds END)
+    display_name: Spark time (s)
+    description: Total Spark session run time in seconds.
+    datatype: Float
+    ai_context:
+      synonyms: [compute time]
+    extended_metadata:
+      group_labels: [Runs]
+  - name: actions
+    expression:
+      sql: COUNT(CASE WHEN run_level = 'action' THEN 1 END)
+    display_name: Actions
+    description: Writes and SQL statements in Spark sessions.
+    datatype: Integer
+    extended_metadata:
+      group_labels: [Runs]
+
+- name: lineage_dataset
+  source: lakehouse.audit_lh.lineage_dataset
+  primary_key: [run_id, direction, dataset_namespace, dataset_name]
+  description: >-
+    One row per run, direction and dataset: the tables a run read (input) and wrote (output), with the Iceberg snapshot
+    and, for writes, the rows, files and bytes written.
+  ai_context:
+    instructions: >-
+      Fact table, one row per run and table read or written. A write is direction = 'output' with a row count (streams
+      reading a table and table creation report none). Leave out self_reference inputs for table edges.
+    synonyms: [datasets, tables read and written, inputs and outputs]
+  fields:
+  - name: run_id
+    expression:
+      sql: run_id
+    display_name: Run
+    description: The run (lineage_run.run_id).
+    datatype: String
+    dimension: {}
+  - name: direction
+    expression:
+      sql: direction
+    display_name: Direction
+    description: input (read) or output (written).
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: [read or write]
+      instructions: 'direction codes: input, output.'
+  - name: dataset_namespace
+    expression:
+      sql: dataset_namespace
+    display_name: Dataset namespace
+    description: OpenLineage dataset namespace (storage).
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: dataset_name
+    expression:
+      sql: dataset_name
+    display_name: Dataset name
+    description: OpenLineage dataset name (storage path or table).
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: event_date
+    expression:
+      sql: event_date
+    display_name: Event date
+    description: Day of the event file (UTC); the table's partition.
+    datatype: Date
+    dimension: {}
+    ai_context:
+      synonyms: *id001
+  - name: product
+    expression:
+      sql: product
+    display_name: Data product
+    description: The data product of the Spark session (from the event's storage key).
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: *id002
+  - name: environment
+    expression:
+      sql: environment
+    display_name: Environment
+    description: prod, uat or dev of the Spark session.
+    datatype: String
+    dimension: {}
+  - name: job_name
+    expression:
+      sql: job_name
+    display_name: Job
+    description: The OpenLineage job name of the run.
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: catalog
+    expression:
+      sql: catalog
+    display_name: Catalog
+    description: 'The table''s catalog: lakehouse (prod), lakehouse_uat, lakehouse_dev.'
+    datatype: String
+    dimension: {}
+  - name: namespace
+    expression:
+      sql: namespace
+    display_name: Namespace
+    description: The table's namespace (database).
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: &id003 [database, schema]
+  - name: table_name
+    expression:
+      sql: table_name
+    display_name: Table
+    description: The table.
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: &id004 [table name, dataset]
+  - name: storage_layer
+    expression:
+      sql: storage_layer
+    display_name: Storage layer
+    description: Storage layer reported, such as iceberg.
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: file_format
+    expression:
+      sql: file_format
+    display_name: File format
+    description: File format reported, such as parquet.
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: snapshot_id
+    expression:
+      sql: snapshot_id
+    display_name: Snapshot
+    description: The Iceberg snapshot read or written (matches Polaris commit reports).
+    datatype: String
+    dimension: {}
+  - name: row_count
+    expression:
+      sql: row_count
+    display_name: Rows
+    description: Rows written (outputs) or read, when Spark reports them.
+    datatype: Integer
+    ai_context:
+      synonyms: [rows written]
+    extended_metadata:
+      default_aggregation: sum
+  - name: file_count
+    expression:
+      sql: file_count
+    display_name: Files
+    description: Files written or read, when reported.
+    datatype: Integer
+    extended_metadata:
+      default_aggregation: sum
+  - name: size_bytes
+    expression:
+      sql: size_bytes
+    display_name: Bytes
+    description: Bytes written or read, when reported.
+    datatype: Integer
+    ai_context:
+      synonyms: [bytes written]
+    extended_metadata:
+      default_aggregation: sum
+  - name: field_names
+    expression:
+      sql: field_names
+    display_name: Columns
+    description: The dataset's column names, comma separated.
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: self_reference
+    expression:
+      sql: self_reference
+    display_name: Self reference
+    description: True for an input that is also an output of the run (a MERGE target).
+    datatype: Boolean
+    dimension: {}
+  - name: event_time
+    expression:
+      sql: event_time
+    display_name: Event time
+    description: Time of the newest event that described the dataset (UTC).
+    datatype: DateTime
+    dimension: {}
+  - name: first_copied_at
+    expression:
+      sql: first_copied_at
+    display_name: First copied at
+    description: When the bronze task first copied the source row (UTC).
+    datatype: DateTime
+    dimension:
+      is_time: false
+    extended_metadata:
+      hidden: true
+  - name: loaded_at
+    expression:
+      sql: loaded_at
+    display_name: Loaded at
+    description: When the row was last written to this table (UTC).
+    datatype: DateTime
+    dimension:
+      is_time: false
+    extended_metadata:
+      hidden: true
+  - name: copy_task
+    expression:
+      sql: copy_task
+    display_name: Copy task
+    description: >-
+      The writer of the bronze row: the Airflow task `<dag_id>.<task_id>`, or `jupyter.<notebook>`.
+    datatype: String
+    dimension:
+      is_time: false
+    extended_metadata:
+      hidden: true
+  metrics:
+  - name: tables_read
+    expression:
+      sql: >-
+        COUNT(DISTINCT CASE WHEN direction = 'input' AND NOT self_reference THEN CONCAT(catalog, '.', namespace,
+        '.', table_name) END)
+    display_name: Tables read
+    description: Distinct tables read.
+    datatype: Integer
+    extended_metadata:
+      group_labels: [Datasets]
+  - name: tables_written
+    expression:
+      sql: >-
+        COUNT(DISTINCT CASE WHEN direction = 'output' AND row_count IS NOT NULL THEN CONCAT(catalog, '.', namespace,
+        '.', table_name) END)
+    display_name: Tables written
+    description: Distinct tables written.
+    datatype: Integer
+    extended_metadata:
+      group_labels: [Datasets]
+  - name: table_writes
+    expression:
+      sql: COUNT(CASE WHEN direction = 'output' AND row_count IS NOT NULL THEN 1 END)
+    display_name: Table writes
+    description: Writes to tables (outputs with a row count).
+    datatype: Integer
+    ai_context:
+      synonyms: [writes]
+    extended_metadata:
+      group_labels: [Datasets]
+  - name: rows_written
+    expression:
+      sql: SUM(CASE WHEN direction = 'output' THEN row_count END)
+    display_name: Rows written
+    description: Rows written to tables.
+    datatype: Integer
+    ai_context:
+      synonyms: [records written]
+    extended_metadata:
+      group_labels: [Datasets]
+  - name: bytes_written
+    expression:
+      sql: SUM(CASE WHEN direction = 'output' THEN size_bytes END)
+    display_name: Bytes written
+    description: Bytes written to tables.
+    datatype: Integer
+    extended_metadata:
+      group_labels: [Datasets]
+
+- name: lineage_column
+  source: lakehouse.audit_lh.lineage_column
+  primary_key:
+  - run_id
+  - output_namespace
+  - output_name
+  - output_field
+  - input_namespace
+  - input_name
+  - input_field
+  - transformation_type
+  - transformation_subtype
+  description: >-
+    One row per run, output column, input column and transformation: column-level lineage as each Spark run reported
+    it, with the input and output tables resolved.
+  ai_context:
+    instructions: >-
+      Fact table, one row per column edge and transformation in a run. Leave out self_reference rows and rows with
+      an empty input_table or output_table for edges. transformation_type codes: DIRECT (the value is computed from
+      the input: subtypes IDENTITY, TRANSFORMATION, AGGREGATION) or INDIRECT (the input decides which rows: subtypes
+      JOIN, FILTER, GROUP_BY, SORT, WINDOW, CONDITIONAL); empty when the event gave none.
+    synonyms: [column lineage, column edges, field lineage]
+  fields:
+  - name: run_id
+    expression:
+      sql: run_id
+    display_name: Run
+    description: The run (lineage_run.run_id).
+    datatype: String
+    dimension: {}
+  - name: output_namespace
+    expression:
+      sql: output_namespace
+    display_name: Output dataset namespace
+    description: OpenLineage namespace of the output dataset.
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: output_name
+    expression:
+      sql: output_name
+    display_name: Output dataset name
+    description: OpenLineage name of the output dataset.
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: output_field
+    expression:
+      sql: output_field
+    display_name: Output column
+    description: The column written.
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: [target column]
+  - name: input_namespace
+    expression:
+      sql: input_namespace
+    display_name: Input dataset namespace
+    description: OpenLineage namespace of the input dataset.
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: input_name
+    expression:
+      sql: input_name
+    display_name: Input dataset name
+    description: OpenLineage name of the input dataset.
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: input_field
+    expression:
+      sql: input_field
+    display_name: Input column
+    description: The column it comes from.
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: [source column]
+  - name: transformation_type
+    expression:
+      sql: transformation_type
+    display_name: Transformation type
+    description: DIRECT or INDIRECT.
+    datatype: String
+    dimension: {}
+    ai_context:
+      instructions: >-
+        transformation_type codes: DIRECT (the value is computed from the input: subtypes IDENTITY, TRANSFORMATION,
+        AGGREGATION) or INDIRECT (the input decides which rows: subtypes JOIN, FILTER, GROUP_BY, SORT, WINDOW, CONDITIONAL);
+        empty when the event gave none.
+  - name: transformation_subtype
+    expression:
+      sql: transformation_subtype
+    display_name: Transformation subtype
+    description: IDENTITY, TRANSFORMATION, AGGREGATION, JOIN, FILTER, ...
+    datatype: String
+    dimension: {}
+  - name: event_date
+    expression:
+      sql: event_date
+    display_name: Event date
+    description: Day of the event file (UTC); the table's partition.
+    datatype: Date
+    dimension: {}
+    ai_context:
+      synonyms: *id001
+  - name: product
+    expression:
+      sql: product
+    display_name: Data product
+    description: The data product of the Spark session (from the event's storage key).
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: *id002
+  - name: environment
+    expression:
+      sql: environment
+    display_name: Environment
+    description: prod, uat or dev of the Spark session.
+    datatype: String
+    dimension: {}
+  - name: job_name
+    expression:
+      sql: job_name
+    display_name: Job
+    description: The OpenLineage job name of the run.
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: output_catalog
+    expression:
+      sql: output_catalog
+    display_name: Output catalog
+    description: Catalog of the output table.
+    datatype: String
+    dimension: {}
+  - name: output_table_namespace
+    expression:
+      sql: output_table_namespace
+    display_name: Output namespace
+    description: Namespace of the output table.
+    datatype: String
+    dimension: {}
+  - name: output_table
+    expression:
+      sql: output_table
+    display_name: Output table
+    description: The table written.
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: [target table]
+  - name: input_catalog
+    expression:
+      sql: input_catalog
+    display_name: Input catalog
+    description: Catalog of the input table.
+    datatype: String
+    dimension: {}
+  - name: input_table_namespace
+    expression:
+      sql: input_table_namespace
+    display_name: Input namespace
+    description: Namespace of the input table.
+    datatype: String
+    dimension: {}
+  - name: input_table
+    expression:
+      sql: input_table
+    display_name: Input table
+    description: The table read.
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: [source table, upstream table]
+  - name: transformation_description
+    expression:
+      sql: transformation_description
+    display_name: Transformation description
+    description: Description of the transformation, when reported.
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: masking
+    expression:
+      sql: masking
+    display_name: Masking
+    description: True when the transformation masks the value (such as a hash).
+    datatype: Boolean
+    dimension: {}
+  - name: self_reference
+    expression:
+      sql: self_reference
+    display_name: Self reference
+    description: True when the input table is the output table (a MERGE target).
+    datatype: Boolean
+    dimension: {}
+  - name: first_copied_at
+    expression:
+      sql: first_copied_at
+    display_name: First copied at
+    description: When the bronze task first copied the source row (UTC).
+    datatype: DateTime
+    dimension:
+      is_time: false
+    extended_metadata:
+      hidden: true
+  - name: loaded_at
+    expression:
+      sql: loaded_at
+    display_name: Loaded at
+    description: When the row was last written to this table (UTC).
+    datatype: DateTime
+    dimension:
+      is_time: false
+    extended_metadata:
+      hidden: true
+  - name: copy_task
+    expression:
+      sql: copy_task
+    display_name: Copy task
+    description: >-
+      The writer of the bronze row: the Airflow task `<dag_id>.<task_id>`, or `jupyter.<notebook>`.
+    datatype: String
+    dimension:
+      is_time: false
+    extended_metadata:
+      hidden: true
+  metrics:
+  - name: column_edges
+    expression:
+      sql: >-
+        COUNT(DISTINCT CASE WHEN NOT self_reference THEN CONCAT(input_table, '.', input_field, '>', output_table,
+        '.', output_field) END)
+    display_name: Column edges
+    description: Distinct input column to output column pairs (tables by name).
+    datatype: Integer
+    extended_metadata:
+      group_labels: [Columns]
+  - name: columns_written
+    expression:
+      sql: >-
+        COUNT(DISTINCT CONCAT(output_catalog, '.', output_table_namespace, '.', output_table, '.', output_field))
+    display_name: Columns with lineage
+    description: Distinct output columns with lineage reported.
+    datatype: Integer
+    extended_metadata:
+      group_labels: [Columns]
+
+- name: lineage_table_latest
+  source: lakehouse.audit_lh.lineage_table_latest
+  primary_key: [catalog, namespace, table_name]
+  description: >-
+    One row per table Spark wrote data to: its latest write (time, run, job, Airflow DAG and task, state, snapshot,
+    rows, files, bytes, columns), the input tables of that write, how often it was written and when first.
+  ai_context:
+    instructions: >-
+      Gold table, one row per table written by Spark: current lineage at table level. product and environment are
+      those of the session that last wrote it. input_tables is a comma-separated list of catalog.namespace.table.
+    synonyms: [latest table lineage, table lineage, upstream tables, written tables]
+  fields:
+  - name: catalog
+    expression:
+      sql: catalog
+    display_name: Catalog
+    description: 'The table''s catalog: lakehouse (prod), lakehouse_uat, lakehouse_dev.'
+    datatype: String
+    dimension: {}
+  - name: namespace
+    expression:
+      sql: namespace
+    display_name: Namespace
+    description: The table's namespace (database).
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: *id003
+  - name: table_name
+    expression:
+      sql: table_name
+    display_name: Table
+    description: The table.
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: *id004
+  - name: product
+    expression:
+      sql: product
+    display_name: Data product
+    description: The data product of the session that last wrote the table.
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: [data product]
+  - name: environment
+    expression:
+      sql: environment
+    display_name: Environment
+    description: prod, uat or dev of the session that last wrote the table.
+    datatype: String
+    dimension: {}
+  - name: last_written_at
+    expression:
+      sql: last_written_at
+    display_name: Last written at
+    description: Time of the latest write (UTC).
+    datatype: DateTime
+    dimension: {}
+    ai_context:
+      synonyms: [last update, freshness]
+  - name: last_run_id
+    expression:
+      sql: last_run_id
+    display_name: Last run
+    description: The run of the latest write.
+    datatype: String
+    dimension: {}
+  - name: last_job_name
+    expression:
+      sql: last_job_name
+    display_name: Last job
+    description: The job of the latest write.
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: last_dag_id
+    expression:
+      sql: last_dag_id
+    display_name: Last Airflow DAG
+    description: The Airflow DAG of the latest write; empty for Jupyter.
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: [writing workflow, dag]
+  - name: last_task_id
+    expression:
+      sql: last_task_id
+    display_name: Last Airflow task
+    description: The Airflow task of the latest write.
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: [writing task]
+  - name: last_state
+    expression:
+      sql: last_state
+    display_name: Last state
+    description: State of the latest writing run.
+    datatype: String
+    dimension: {}
+    ai_context:
+      instructions: 'state codes: START, RUNNING (not finished), COMPLETE (succeeded), FAIL, ABORT (failed).'
+  - name: last_snapshot_id
+    expression:
+      sql: last_snapshot_id
+    display_name: Last snapshot
+    description: Iceberg snapshot of the latest write.
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: last_row_count
+    expression:
+      sql: last_row_count
+    display_name: Rows in last write
+    description: Rows written by the latest write.
+    datatype: Integer
+    extended_metadata:
+      default_aggregation: sum
+  - name: last_file_count
+    expression:
+      sql: last_file_count
+    display_name: Files in last write
+    description: Files written by the latest write.
+    datatype: Integer
+    extended_metadata:
+      default_aggregation: sum
+  - name: last_size_bytes
+    expression:
+      sql: last_size_bytes
+    display_name: Bytes in last write
+    description: Bytes written by the latest write.
+    datatype: Integer
+    extended_metadata:
+      default_aggregation: sum
+  - name: columns
+    expression:
+      sql: columns
+    display_name: Columns
+    description: The table's columns at the latest write, comma separated.
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: writes
+    expression:
+      sql: writes
+    display_name: Writes
+    description: Writes to the table seen in the lineage history.
+    datatype: Integer
+    extended_metadata:
+      default_aggregation: sum
+  - name: first_written_at
+    expression:
+      sql: first_written_at
+    display_name: First written at
+    description: Time of the first write seen (UTC).
+    datatype: DateTime
+    dimension: {}
+  - name: input_table_count
+    expression:
+      sql: input_table_count
+    display_name: Input tables (count)
+    description: Number of tables the latest write read.
+    datatype: Integer
+    extended_metadata:
+      default_aggregation: avg
+  - name: input_tables
+    expression:
+      sql: input_tables
+    display_name: Input tables
+    description: Tables the latest write read, comma separated; empty when it read none Spark could report.
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: [upstream, sources]
+  - name: source_loaded_at
+    expression:
+      sql: source_loaded_at
+    display_name: Source loaded at
+    description: The silver load time this gold row was computed up to (the gold watermark).
+    datatype: DateTime
+    dimension:
+      is_time: false
+    extended_metadata:
+      hidden: true
+  - name: loaded_at
+    expression:
+      sql: loaded_at
+    display_name: Loaded at
+    description: When the row was last written to this table (UTC).
+    datatype: DateTime
+    dimension:
+      is_time: false
+    extended_metadata:
+      hidden: true
+  metrics:
+  - name: tables_with_lineage
+    expression:
+      sql: COUNT(*)
+    display_name: Tables written
+    description: Tables Spark has written.
+    datatype: Integer
+    extended_metadata:
+      group_labels: [Latest lineage]
+  - name: tables_without_inputs
+    expression:
+      sql: COUNT(CASE WHEN input_table_count = 0 THEN 1 END)
+    display_name: Tables with no reported inputs
+    description: >-
+      Tables whose latest write had no input Spark could report (loaded from rows fetched outside Spark).
+    datatype: Integer
+    extended_metadata:
+      group_labels: [Latest lineage]
+  - name: average_inputs_per_table
+    expression:
+      sql: AVG(input_table_count)
+    display_name: Average inputs per table
+    description: Average number of input tables of a table's latest write.
+    datatype: Float
+    extended_metadata:
+      group_labels: [Latest lineage]
+
+- name: lineage_column_latest
+  source: lakehouse.audit_lh.lineage_column_latest
+  primary_key: [catalog, namespace, table_name, column_name]
+  description: >-
+    One row per column of each table Spark wrote (its columns at the latest write): the input columns and transformations
+    of the latest run that reported lineage for it.
+  ai_context:
+    instructions: >-
+      Gold table, one row per column: current lineage at column level. input_columns is a comma-separated list of
+      catalog.namespace.table.column; empty when no lineage was reported for the column.
+    synonyms: [latest column lineage, column sources, where a column comes from]
+  fields:
+  - name: catalog
+    expression:
+      sql: catalog
+    display_name: Catalog
+    description: 'The table''s catalog: lakehouse (prod), lakehouse_uat, lakehouse_dev.'
+    datatype: String
+    dimension: {}
+  - name: namespace
+    expression:
+      sql: namespace
+    display_name: Namespace
+    description: The table's namespace (database).
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: *id003
+  - name: table_name
+    expression:
+      sql: table_name
+    display_name: Table
+    description: The table.
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: *id004
+  - name: column_name
+    expression:
+      sql: column_name
+    display_name: Column
+    description: The column.
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: [field, column name]
+  - name: product
+    expression:
+      sql: product
+    display_name: Data product
+    description: The data product of the session that last wrote the table.
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: [data product]
+  - name: environment
+    expression:
+      sql: environment
+    display_name: Environment
+    description: prod, uat or dev of that session.
+    datatype: String
+    dimension: {}
+  - name: table_last_written_at
+    expression:
+      sql: table_last_written_at
+    display_name: Table last written at
+    description: Time of the table's latest write (UTC).
+    datatype: DateTime
+    dimension: {}
+  - name: input_column_count
+    expression:
+      sql: input_column_count
+    display_name: Input columns (count)
+    description: Number of input columns.
+    datatype: Integer
+    extended_metadata:
+      default_aggregation: avg
+  - name: input_columns
+    expression:
+      sql: input_columns
+    display_name: Input columns
+    description: The columns it comes from, comma separated.
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: [source columns, upstream columns]
+  - name: transformations
+    expression:
+      sql: transformations
+    display_name: Transformations
+    description: Transformation types and subtypes, comma separated, such as DIRECT IDENTITY.
+    datatype: String
+    dimension: {}
+  - name: lineage_run_id
+    expression:
+      sql: lineage_run_id
+    display_name: Lineage run
+    description: The run that reported this lineage.
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: lineage_job_name
+    expression:
+      sql: lineage_job_name
+    display_name: Lineage job
+    description: The job of that run.
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: lineage_seen_at
+    expression:
+      sql: lineage_seen_at
+    display_name: Lineage seen at
+    description: When that run reported it (UTC).
+    datatype: DateTime
+    dimension: {}
+  - name: source_loaded_at
+    expression:
+      sql: source_loaded_at
+    display_name: Source loaded at
+    description: The silver load time this gold row was computed up to (the gold watermark).
+    datatype: DateTime
+    dimension:
+      is_time: false
+    extended_metadata:
+      hidden: true
+  - name: loaded_at
+    expression:
+      sql: loaded_at
+    display_name: Loaded at
+    description: When the row was last written to this table (UTC).
+    datatype: DateTime
+    dimension:
+      is_time: false
+    extended_metadata:
+      hidden: true
+  metrics:
+  - name: columns_tracked
+    expression:
+      sql: COUNT(*)
+    display_name: Columns
+    description: Columns of tables Spark wrote.
+    datatype: Integer
+    extended_metadata:
+      group_labels: [Latest lineage]
+  - name: columns_with_lineage
+    expression:
+      sql: COUNT(CASE WHEN input_column_count > 0 THEN 1 END)
+    display_name: Columns with lineage
+    description: Columns with at least one input column reported.
+    datatype: Integer
+    extended_metadata:
+      group_labels: [Latest lineage]
+      desired_direction: higher_is_better
+
+relationships:
+- name: dataset_run
+  from: lineage_dataset
+  to: lineage_run
+  from_columns: [run_id]
+  to_columns: [run_id]
+  cardinality: ManyToOne
+- name: column_run
+  from: lineage_column
+  to: lineage_run
+  from_columns: [run_id]
+  to_columns: [run_id]
+  cardinality: ManyToOne
+- name: table_latest_run
+  from: lineage_table_latest
+  to: lineage_run
+  from_columns: [last_run_id]
+  to_columns: [run_id]
+  cardinality: ManyToOne
+- name: column_latest_table
+  from: lineage_column_latest
+  to: lineage_table_latest
+  from_columns: [catalog, namespace, table_name]
+  to_columns: [catalog, namespace, table_name]
+  cardinality: ManyToOne
