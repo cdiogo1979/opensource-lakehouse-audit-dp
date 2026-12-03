@@ -16,7 +16,7 @@ StarRocks FE --AuditLoader (platform)--> starrocks_audit_db__.starrocks_audit_tb
 | Shared logic | `notebooks/common/audit_sql.py` | Tokenizer, redaction, masking, categories, actors, scope, tables, keys, row enrichment, column contracts |
 | Bronze deploy | `deploy/deploy_bronze_table.py`, `workflows/starrocks/starrocks_deploy.json` (manual) | Creates or checks bronze (Iceberg v2, Parquet, `days(event_time)`); never alters |
 | Bronze ingestion | `bronze/bronze_ingestion.py`, task 1 of `workflows/starrocks/starrocks_audit.json` | Pulls the staging table through `lakehouse_starrocks.connect()` from the bronze watermark minus `lookback_minutes` (default 30); chunks of 20000; redacts; appends |
-| Silver | `silver/silver_processing.py`, task 2 | Streams bronze (`availableNow`, checkpoint `<checkpoint_path>/starrocks/starrocks_audit_event`); enriches on the driver in chunks; dedups by `event_key`; insert-only MERGE into both silver tables (partitioned by `event_date`) |
+| Silver | `silver/silver_processing.py`, task 2 | Streams bronze (`availableNow`, checkpoint `<checkpoint_path>/starrocks/starrocks_audit_event`); enriches each micro-batch as a DataFrame with one Python UDF (`audit_sql.silver_event_rows`: event and table accesses); dedups by `event_key`; insert-only MERGE into both silver tables (partitioned by `event_date`) |
 | Gold | `materialized_views/starrocks/*.sql` | Five hourly views partitioned by `event_date`; never `sql_text` or `payload`; slow/failed keeps 30 days (`partition_ttl`) |
 | Dev samples | `ops/ops_generate_sample_events.py` | Optional synthetic bronze rows, dev only |
 
@@ -24,7 +24,7 @@ StarRocks FE --AuditLoader (platform)--> starrocks_audit_db__.starrocks_audit_tb
 - **Pull model** (2026-11-25 change request): this repository owns the bronze load; the platform only captures into the staging table and grants read.
 - **Bronze** holds the staging row as canonical JSON (`payload`), so a StarRocks upgrade changes only the payload; re-read rows from the lookback are expected and removed by silver.
 - **One stream for every environment** (one StarRocks instance): prod and uat in Airflow as `srv-audit-writer`, dev in Jupyter as the user.
-- **Driver-side enrichment** (no Python UDFs: Spark's Python workers lack the repository in Jupyter).
+- **Enrichment as a Python UDF** in the DataFrame plan (since 2026-12-02; before, on the driver in chunks); workers import `notebooks` (`job_runtime.ship_package` in Jupyter).
 - **Privacy**: credentials redacted in bronze and silver (StarRocks also masks `IDENTIFIED BY`); full SQL only for owners and developers; analysts see masked views only.
 - **Retention**: nothing deletes bronze or silver rows.
 
