@@ -30,7 +30,7 @@ For each source in turn (AR-3 to AR-5):
 5. **Failures:** one source's failure doesn't stop the others, and the run fails at the end. It logs one JSON record per source and a summary.
 
 ## F4 Silver (C4 `silver/silver_processing.py`, task `airflow_audit_load`)
-One `availableNow` stream per **source**, with checkpoint `<checkpoint_path>/airflow/<source>`. Both task sources feed `airflow_task_attempt`. Each micro-batch is read on the driver in chunks of 20000 and goes through three steps.
+One `availableNow` stream per **source**, with checkpoint `<checkpoint_path>/airflow/<source>`. Both task sources feed `airflow_task_attempt`. Each micro-batch stays a DataFrame (since 2026-12-02; formerly read on the driver in chunks of 20000 and goes through three steps.
 
 1. **Enrich** (AR-6 to AR-14):
    - **`enrich_dag_run`:**
@@ -111,7 +111,7 @@ All four are partitioned by `event_date` and read only silver.
 | AR-12 | `event_category`: `task_state` for `running`, `success`, `failed`, `up_for_retry`, `up_for_reschedule`, `skipped`, `upstream_failed`, `queued`, `scheduled`, `removed`, `restarting`, `deferred`, `state mismatch`, `heartbeat timeout` and other events containing `timeout`; `cli` for `cli_*`; `user_action` otherwise | FR-4.3 |
 | AR-13 | `command`: `extra.full_command` (a list or its text form) joined by spaces, with the value after any secret-named flag (`--password`, `--token`, `--secret`, `-p` is not treated as secret) and `key=value` pairs with secret-named keys replaced by `***`; `extra` redacted as AR-10 | FD Q2:A, SECURITY-03 |
 | AR-14 | `event_date`: runs `date(run_after)` falling back to `logical_date`, `created_at`, `updated_at`; attempts `date(coalesce(scheduled_dttm, queued_dttm, start_date, updated_at))`; log `date(dttm)`; never null (rows without any of them are skipped and counted) | FD Q3:A |
-| AR-15 | Within a chunk, one row per silver key: the greatest `updated_at` (ties: the later in the chunk); the log keeps the first `log_id` | AD Q1:A |
+| AR-15 | Within a micro-batch, one row per silver key (window): the greatest `updated_at` (ties: the later copy); the log keeps the earliest copy per `log_id` | AD Q1:A; DataFrame-only 2026-12-02 |
 | AR-16 | Runs and attempts merge on the natural key only (`dag_run_id`; `dag_id, run_id, task_id, map_index, try_number`); a matched row is updated only when the incoming `updated_at` is greater (or the stored one is null); `event_date` and `first_copied_at` are never updated | AD Q1:A, FD Q3:A |
 | AR-17 | The audit log is insert-only on `log_id`: retries, replays and lost checkpoints never duplicate or change rows | FR-3.2 |
 | AR-18 | `attempted = try_number > 0`, `retried = try_number > 1`; gold attempt counts use attempted rows only; `upstream_failed` is counted from unattempted rows | FD Q4:A |

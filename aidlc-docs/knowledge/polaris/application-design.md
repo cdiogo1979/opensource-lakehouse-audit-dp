@@ -22,7 +22,7 @@ Three Postgres views in Polaris's database, read as `polaris_audit_reader` over 
 | Shared logic | `notebooks/common/polaris_audit.py` | Sources and contracts, view-row → bronze, bronze → silver per source, actors, scope, operation categories, secret redaction, Iceberg filter masking; reuses `audit_sql` (`actor_type`, `infer_scope`, `canonical_json`, `to_int`, `SECRET_KEY`) unchanged |
 | Bronze deploy | `deploy/deploy_bronze_tables.py`, workflow `polaris_deploy` (manual) | Creates or checks the three bronze tables (Iceberg v2, Parquet, `days(event_time)`); never alters |
 | Bronze ingestion | `bronze/bronze_ingestion.py`, task `polaris_audit_brz_load` | Per source in order on one connection (`lakehouse_starrocks.connect()`): watermark minus `lookback_minutes` (default 30, max 43200), chunks of 20000; a failing source doesn't stop the others but fails the task |
-| Silver | `silver/silver_processing.py`, task `polaris_audit_load` | Per bronze table: `availableNow` stream, checkpoint `<checkpoint_path>/polaris/<silver table>`, driver-side enrichment, dedup by id, insert-only MERGE; same failure rule |
+| Silver | `silver/silver_processing.py`, task `polaris_audit_load` | Per bronze table: `availableNow` stream, checkpoint `<checkpoint_path>/polaris/<silver table>`, enrichment as a Python UDF (`polaris_audit.silver_row`) over the micro-batch DataFrame, dedup by id with a window, insert-only MERGE; same failure rule |
 | Gold | `materialized_views/polaris/*.sql` | Four hourly views partitioned by `event_date`, reading silver only |
 
 ## Decisions

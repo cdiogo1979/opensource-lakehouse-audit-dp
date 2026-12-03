@@ -48,7 +48,7 @@ Consolidated current design of the `polaris` subproject's pipeline: rules, entit
 
 ## Keys and loading
 - **PR-20** Silver dedups each micro-batch by id (keeping the earliest `copied_at` as `first_copied_at`) and merges insert-only on (`<id>`, `event_date`) (BR-32 pattern); replays insert nothing twice.
-- **PR-27** Streams: `availableNow`, checkpoint `<checkpoint_path>/polaris/<silver table>` (AD-6); driver-side enrichment in chunks of 20000. A missing bronze table fails the source with "bronze table <name> not found: run the polaris_deploy workflow first".
+- **PR-27** Streams: `availableNow`, checkpoint `<checkpoint_path>/polaris/<silver table>` (AD-6); enrichment as a Python UDF over the micro-batch DataFrame (since 2026-12-02; formerly on the driver in chunks of 20000), dedup by window, nothing counted. A missing bronze table fails the source with "bronze table <name> not found: run the polaris_deploy workflow first".
 
 ## Gold (FR-5)
 - **PR-30** Four StarRocks async views in `${mv_database}`, refreshed hourly from minute 5 (AD-4), partitioned by `event_date`, reading silver only; no view selects `payload`, `properties`, `metadata` or `filter_expression` (NFR-4):
@@ -133,7 +133,7 @@ For each source: `ensure_bronze_table` creates or checks (same as `starrocks/dep
 For each source in order: watermark → since ms → query → chunks → `source_to_bronze` → append; counts `rows`, `skipped`, `chunks`, `first_event`, `last_event`; one JSON log record per source and a summary; failures collected and raised after the loop (PR-4).
 
 ## C4 silver processing
-For each source in order: ensure the silver table; stream bronze `availableNow` with the source's checkpoint; per micro-batch: collect to the driver in chunks, enrich, `deduplicate` by id (earliest `copied_at`), insert-only MERGE on the key; counts per source; failures collected and raised after the loop.
+For each source in order: ensure the silver table; stream bronze `availableNow` with the source's checkpoint; per micro-batch (a DataFrame, nothing collected): enrich with the `silver_row` UDF, `deduplicate` by id (earliest `copied_at`), insert-only MERGE on the key; counts per source; failures collected and raised after the loop.
 
 ## C5 gold
 Four SQL files as the StarRocks source's (`${mv_database}`, `${catalog}`, `${namespace}` placeholders), PR-30. `mv_polaris_catalog_change` groups events by `request_id`, `event_date`, operation fields: `min(event_time)`, `max(phase = 'after')` as `completed`.

@@ -3,7 +3,7 @@
 ## Project Information
 - Project Type: Brownfield
 - Start Date: 2026-12-02T09:30:00Z
-- Current Stage: CONSTRUCTION - Build and Test
+- Current Stage: DEPLOY - closure
 - Intent: The audit product's fourth source, Spark lineage: OpenLineage events from the platform's lineage bucket landed in a new subproject `lineage` (bronze, silver, gold): runs, input and output tables, and column lineage, linked to Airflow runs and to the Polaris reports.
 - Intent ID: 20261202-spark-lineage-audit
 - Previous Intent: aidlc-docs/archive/20261130-airflow-job-audit (closed)
@@ -27,9 +27,9 @@
 - [x] Functional Design — approved 2026-12-02 (`construction/lineage/functional-design/`)
 - [ ] NFR Requirements, NFR Design, Infrastructure Design — SKIP
 - [x] Code Generation — approved 2026-12-02 (`construction/lineage/code/code-summary.md`)
-- [ ] Build and Test — in progress (PR into uat, then uat and prod runs)
+- [x] Build and Test — passed 2026-12-02 (`construction/build-and-test/build-and-test-summary.md`): local, uat, production
 ### DEPLOY PHASE
-- [ ] Deploy handoff
+- [x] Deploy handoff — PRs #14 to #21 (uat), #18 and #20 (main); #21 promotion pending at closure
 
 ## Extension Configuration
 | Extension | Enabled | Decided At |
@@ -42,11 +42,13 @@
 <!-- intent-lifecycle:start -->
 ```json
 {
-  "current_stage": "CONSTRUCTION - Build and Test",
+  "archive": "aidlc-docs/archive/20261202-spark-lineage-audit",
+  "current_stage": "DEPLOY - closure",
   "intent_id": "20261202-spark-lineage-audit",
   "name": "Spark Lineage Audit",
   "previous_intent": "aidlc-docs/archive/20261130-airflow-job-audit",
-  "status": "ACTIVE"
+  "status": "CLOSED",
+  "summary": "aidlc-docs/archive/20261202-spark-lineage-audit/intent-summary.md"
 }
 ```
 <!-- intent-lifecycle:end -->
