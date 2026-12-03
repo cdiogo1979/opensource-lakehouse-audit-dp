@@ -1,0 +1,10 @@
+{
+  "apiVersion": "lakehouse.local/workflow/v1",
+  "name": "lineage_deploy",
+  "description": "Manual: creates the Spark lineage bronze table (lineage_openlineage_event_s3_brz) if it is missing, and checks it otherwise. Run once per environment before the first lineage_audit run.",
+  "schedule": null,
+  "tags": ["lineage", "audit", "deploy"],
+  "tasks": [
+    {"name": "lineage_audit_brz_create", "entrypoint": "deploy/deploy_bronze_tables.py"}
+  ]
+}
