@@ -1,0 +1,1105 @@
+# yaml-language-server: $schema=../ossie-schema.json
+# Polaris catalog audit: every call to the Polaris catalog and every Iceberg table scan and commit reported to
+# it, as an Apache Ossie 0.3.0.dev0 document (core spec only). Owners and developers of the audit product (and
+# an AI agent acting for them) query these silver tables; analysts see only the production views mv_polaris_*.
+# Sources name production (lakehouse.audit_lh); the platform rewrites that prefix per environment, in dataset
+# sources and in the example SQL. Columns with raw content (payload, properties, metadata, filter_expression)
+# are left out on purpose.
+version: "0.3.0.dev0"
+name: audit_polaris
+description: >-
+  Who used the Iceberg catalog and how: every call to the platform's Polaris catalog (table loads, creates, drops,
+  renames, commits; principals, roles and grants), and every Iceberg table scan and commit that an engine reported
+  to Polaris (Spark in Airflow and Jupyter, StarRocks), with the principal, table, data product and environment,
+  and the files, records and bytes involved. Loaded every hour; Polaris keeps 30 days.
+ai_context:
+  instructions: >-
+    StarRocks SQL. Three independent fact tables, no joins between them: a scan or commit report's request_id is
+    not its catalog event's. Compare tables across them on catalog_name, namespace and table_name (object_name on
+    catalog events). A catalog call has a 'before' and an 'after' event sharing request_id; count calls with phase
+    = 'after' (a failed or denied call has only 'before'). Filter on event_date for time ranges. Catalogs: lakehouse
+    = prod, lakehouse_uat = uat, lakehouse_dev = dev; namespaces <product>_lh, _lhuat, _lhdev. StarRocks scans name
+    its catalog identity service-account-srv-starrocks, not the person (the person is in audit_starrocks). Other
+    audit sources: a Spark job's reports carry its application ID (audit_lineage lineage_run.application_id; not
+    modelled here), and commit snapshot_id equals the lineage dataset snapshot_id.
+  examples:
+  - |-
+    Who wrote the production table tpch_orders recently, with which engine and operation?
+    SELECT event_time, principal, engine, operation, added_records
+    FROM lakehouse.audit_lh.polaris_commit_report
+    WHERE catalog_name = 'lakehouse' AND namespace = 'default_lh' AND table_name = 'tpch_orders'
+    ORDER BY event_time DESC LIMIT 20
+  - |-
+    Who created, dropped or renamed tables or changed grants in the last 7 days?
+    SELECT event_time, principal, actor_type, operation, catalog_name, namespace, object_name
+    FROM lakehouse.audit_lh.polaris_catalog_event
+    WHERE phase = 'after' AND operation_category IN ('ddl', 'admin') AND event_date >= current_date() - INTERVAL 7 DAY
+    ORDER BY event_time DESC
+  - |-
+    Which tables were scanned most in the last 7 days, and by which engine?
+    SELECT catalog_name, namespace, table_name, engine, count(*) AS scans, sum(total_file_size_bytes) AS bytes_planned
+    FROM lakehouse.audit_lh.polaris_scan_report
+    WHERE event_date >= current_date() - INTERVAL 7 DAY
+    GROUP BY catalog_name, namespace, table_name, engine ORDER BY scans DESC LIMIT 20
+  - |-
+    How did the row count of production tpch_lineitem change per day?
+    SELECT event_date, sum(added_records) AS records_added, sum(removed_records) AS records_removed,
+           max(total_records) AS records_after
+    FROM lakehouse.audit_lh.polaris_commit_report
+    WHERE catalog_name = 'lakehouse' AND namespace = 'default_lh' AND table_name = 'tpch_lineitem'
+    GROUP BY event_date ORDER BY event_date
+  - |-
+    Which catalog calls failed or were denied in the last day (started but never completed)?
+    SELECT b.event_time, b.principal, b.operation, b.catalog_name, b.namespace, b.object_name
+    FROM lakehouse.audit_lh.polaris_catalog_event b
+    LEFT JOIN lakehouse.audit_lh.polaris_catalog_event a ON a.request_id = b.request_id AND a.phase = 'after'
+    WHERE b.phase = 'before' AND a.event_id IS NULL AND b.event_date >= current_date() - INTERVAL 1 DAY
+    ORDER BY b.event_time DESC
+
+datasets:
+
+- name: polaris_catalog_event
+  source: lakehouse.audit_lh.polaris_catalog_event
+  primary_key: [event_id]
+  description: >-
+    One row per Polaris catalog event: a BEFORE_ and an AFTER_ event per call (only BEFORE_ when the call failed
+    or was denied; only AFTER_ for some reads such as table loads).
+  ai_context:
+    instructions: >-
+      Fact table, one row per catalog event (two per completed call). Count calls with phase = 'after'; catalog
+      changes are operation_category ddl and admin. operation_category codes: read (load table or view, list), write
+      (commit), ddl (create, drop, rename, register), admin (principals, roles, grants, catalogs), config, other.
+    synonyms: [catalog calls, catalog events, Polaris audit log]
+  fields:
+  - name: event_id
+    expression:
+      sql: event_id
+    display_name: Event
+    description: The event's ID.
+    datatype: String
+    dimension: {}
+  - name: event_time
+    expression:
+      sql: event_time
+    display_name: Event time
+    description: When Polaris recorded it (UTC).
+    datatype: DateTime
+    dimension: {}
+  - name: event_date
+    expression:
+      sql: event_date
+    display_name: Event date
+    description: Day of the event (UTC); the table's partition.
+    datatype: Date
+    dimension: {}
+    ai_context:
+      synonyms: &id001 [day, date]
+  - name: request_id
+    expression:
+      sql: request_id
+    display_name: Request
+    description: The REST request that sent it.
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: event_type
+    expression:
+      sql: event_type
+    display_name: Event type
+    description: Polaris's event name, such as BEFORE_CREATE_TABLE or AFTER_LOAD_TABLE.
+    datatype: String
+    dimension: {}
+  - name: phase
+    expression:
+      sql: phase
+    display_name: Phase
+    description: 'before or after: when in the call the event was recorded.'
+    datatype: String
+    dimension: {}
+    ai_context:
+      instructions: 'phase codes: before (the call started), after (the call completed).'
+  - name: operation
+    expression:
+      sql: operation
+    display_name: Operation
+    description: The call without phase, such as CREATE_TABLE, DROP_TABLE, LOAD_TABLE, GRANT_PRIVILEGE.
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: [action]
+  - name: operation_category
+    expression:
+      sql: operation_category
+    display_name: Operation category
+    description: Kind of call.
+    datatype: String
+    dimension: {}
+    ai_context:
+      instructions: >-
+        operation_category codes: read (load table or view, list), write (commit), ddl (create, drop, rename, register),
+        admin (principals, roles, grants, catalogs), config, other.
+  - name: principal
+    expression:
+      sql: principal
+    display_name: Principal
+    description: The Polaris principal (person or service identity) behind the call.
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: &id002 [who, user, identity]
+  - name: actor_type
+    expression:
+      sql: actor_type
+    display_name: Actor type
+    description: What kind of actor the principal is.
+    datatype: String
+    dimension: {}
+    ai_context:
+      instructions: >-
+        actor_type codes: person (a human principal), product_writer (a data product's writer srv-<product>-writer),
+        platform_service (platform identities such as StarRocks's service-account-srv-starrocks or the reconcilers),
+        unknown.
+  - name: resource_type
+    expression:
+      sql: resource_type
+    display_name: Resource type
+    description: 'What the call acts on: table, view, namespace, catalog, principal, role.'
+    datatype: String
+    dimension: {}
+  - name: resource_identifier
+    expression:
+      sql: resource_identifier
+    display_name: Resource
+    description: The identifier of the resource acted on.
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: catalog_name
+    expression:
+      sql: catalog_name
+    display_name: Catalog
+    description: 'The Polaris catalog: lakehouse (prod), lakehouse_uat, lakehouse_dev.'
+    datatype: String
+    dimension: {}
+  - name: namespace
+    expression:
+      sql: namespace
+    display_name: Namespace
+    description: The table's namespace (database).
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: &id003 [database, schema]
+  - name: object_name
+    expression:
+      sql: object_name
+    display_name: Object
+    description: The table, view or other object named in the call.
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: [table, table name]
+  - name: data_product
+    expression:
+      sql: data_product
+    display_name: Data product
+    description: >-
+      The data product that owns the table or namespace. Derived from the catalog and namespace: lakehouse/<product>_lh
+      = prod, lakehouse_uat/<product>_lhuat = uat, lakehouse_dev/<product>_lhdev = dev.
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: &id004 [product]
+  - name: environment
+    expression:
+      sql: environment
+    display_name: Environment
+    description: >-
+      prod, uat or dev, or empty when unknown. Derived from the catalog and namespace: lakehouse/<product>_lh =
+      prod, lakehouse_uat/<product>_lhuat = uat, lakehouse_dev/<product>_lhdev = dev.
+    datatype: String
+    dimension: {}
+  - name: table_uuid
+    expression:
+      sql: table_uuid
+    display_name: Table UUID
+    description: Iceberg table UUID (survives renames).
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: table_location
+    expression:
+      sql: table_location
+    display_name: Table location
+    description: Storage location of the table.
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: table_format_version
+    expression:
+      sql: table_format_version
+    display_name: Format version
+    description: Iceberg format version of the table.
+    datatype: Integer
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: table_snapshot_id
+    expression:
+      sql: table_snapshot_id
+    display_name: Table snapshot
+    description: The table's current snapshot after the call.
+    datatype: Integer
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: first_copied_at
+    expression:
+      sql: first_copied_at
+    display_name: First copied at
+    description: When the bronze task first copied the source row (UTC).
+    datatype: DateTime
+    dimension:
+      is_time: false
+    extended_metadata:
+      hidden: true
+  - name: loaded_at
+    expression:
+      sql: loaded_at
+    display_name: Loaded at
+    description: When the row was last written to this table (UTC).
+    datatype: DateTime
+    dimension:
+      is_time: false
+    extended_metadata:
+      hidden: true
+  - name: copy_task
+    expression:
+      sql: copy_task
+    display_name: Copy task
+    description: >-
+      The writer of the bronze row: the Airflow task `<dag_id>.<task_id>`, or `jupyter.<notebook>`.
+    datatype: String
+    dimension:
+      is_time: false
+    extended_metadata:
+      hidden: true
+  metrics:
+  - name: catalog_calls
+    expression:
+      sql: COUNT(CASE WHEN phase = 'after' THEN 1 END)
+    display_name: Catalog calls
+    description: Completed catalog calls.
+    datatype: Integer
+    ai_context:
+      synonyms: [calls, API calls]
+    extended_metadata:
+      group_labels: [Catalog]
+  - name: catalog_attempts
+    expression:
+      sql: COUNT(CASE WHEN phase = 'before' THEN 1 END)
+    display_name: Catalog call attempts
+    description: Catalog calls started (operations that record both phases).
+    datatype: Integer
+    extended_metadata:
+      group_labels: [Catalog]
+  - name: catalog_changes
+    expression:
+      sql: COUNT(CASE WHEN phase = 'after' AND operation_category IN ('ddl', 'admin') THEN 1 END)
+    display_name: Catalog changes
+    description: Completed creates, drops, renames and grant or principal changes.
+    datatype: Integer
+    ai_context:
+      synonyms: [changes, DDL, schema changes]
+    extended_metadata:
+      group_labels: [Catalog]
+  - name: catalog_principals
+    expression:
+      sql: COUNT(DISTINCT principal)
+    display_name: Principals
+    description: Distinct principals that called the catalog.
+    datatype: Integer
+    ai_context:
+      synonyms: [users, identities]
+    extended_metadata:
+      group_labels: [Catalog]
+
+- name: polaris_scan_report
+  source: lakehouse.audit_lh.polaris_scan_report
+  primary_key: [report_id]
+  description: >-
+    One row per Iceberg table scan reported to Polaris: who scanned which table and snapshot with which engine,
+    the masked filter, the columns projected, the files and bytes planned and the manifests skipped.
+  ai_context:
+    instructions: Fact table, one row per table scan (a read). filter_masked has every value as ?.
+    synonyms: [scans, table reads, reads]
+  fields:
+  - name: report_id
+    expression:
+      sql: report_id
+    display_name: Report
+    description: The report's ID.
+    datatype: String
+    dimension: {}
+  - name: event_time
+    expression:
+      sql: event_time
+    display_name: Event time
+    description: When Polaris recorded it (UTC).
+    datatype: DateTime
+    dimension: {}
+  - name: event_date
+    expression:
+      sql: event_date
+    display_name: Event date
+    description: Day of the event (UTC); the table's partition.
+    datatype: Date
+    dimension: {}
+    ai_context:
+      synonyms: *id001
+  - name: request_id
+    expression:
+      sql: request_id
+    display_name: Request
+    description: The REST request that sent it.
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: principal
+    expression:
+      sql: principal
+    display_name: Principal
+    description: The Polaris principal (person or service identity) behind the call.
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: *id002
+  - name: actor_type
+    expression:
+      sql: actor_type
+    display_name: Actor type
+    description: What kind of actor the principal is.
+    datatype: String
+    dimension: {}
+    ai_context:
+      instructions: >-
+        actor_type codes: person (a human principal), product_writer (a data product's writer srv-<product>-writer),
+        platform_service (platform identities such as StarRocks's service-account-srv-starrocks or the reconcilers),
+        unknown.
+  - name: engine
+    expression:
+      sql: engine
+    display_name: Engine
+    description: 'The engine that sent the report: spark or starrocks.'
+    datatype: String
+    dimension: {}
+  - name: engine_version
+    expression:
+      sql: engine_version
+    display_name: Engine version
+    description: Version of the engine.
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: iceberg_version
+    expression:
+      sql: iceberg_version
+    display_name: Iceberg version
+    description: Version of the Iceberg library.
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: catalog_name
+    expression:
+      sql: catalog_name
+    display_name: Catalog
+    description: 'The Polaris catalog: lakehouse (prod), lakehouse_uat, lakehouse_dev.'
+    datatype: String
+    dimension: {}
+  - name: namespace
+    expression:
+      sql: namespace
+    display_name: Namespace
+    description: The table's namespace (database).
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: *id003
+  - name: table_name
+    expression:
+      sql: table_name
+    display_name: Table
+    description: The Iceberg table.
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: &id005 [table name, dataset]
+  - name: table_id
+    expression:
+      sql: table_id
+    display_name: Table ID
+    description: Iceberg's table identifier in the report.
+    datatype: Integer
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: data_product
+    expression:
+      sql: data_product
+    display_name: Data product
+    description: >-
+      The data product that owns the table or namespace. Derived from the catalog and namespace: lakehouse/<product>_lh
+      = prod, lakehouse_uat/<product>_lhuat = uat, lakehouse_dev/<product>_lhdev = dev.
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: *id004
+  - name: environment
+    expression:
+      sql: environment
+    display_name: Environment
+    description: >-
+      prod, uat or dev, or empty when unknown. Derived from the catalog and namespace: lakehouse/<product>_lh =
+      prod, lakehouse_uat/<product>_lhuat = uat, lakehouse_dev/<product>_lhdev = dev.
+    datatype: String
+    dimension: {}
+  - name: snapshot_id
+    expression:
+      sql: snapshot_id
+    display_name: Snapshot
+    description: The Iceberg snapshot read or written.
+    datatype: Integer
+    dimension: {}
+  - name: schema_id
+    expression:
+      sql: schema_id
+    display_name: Schema ID
+    description: The table schema the scan used.
+    datatype: Integer
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: filter_masked
+    expression:
+      sql: filter_masked
+    display_name: Filter (masked)
+    description: The scan's filter with every value as ?.
+    datatype: String
+    dimension: {}
+  - name: projected_fields
+    expression:
+      sql: projected_fields
+    display_name: Projected columns
+    description: The columns the scan read (array).
+    datatype: Opaque
+    dimension: {}
+  - name: projected_field_count
+    expression:
+      sql: projected_field_count
+    display_name: Projected column count
+    description: Number of columns the scan read.
+    datatype: Integer
+    extended_metadata:
+      default_aggregation: avg
+  - name: result_data_files
+    expression:
+      sql: result_data_files
+    display_name: Data files
+    description: Data files the scan planned to read.
+    datatype: Integer
+    extended_metadata:
+      default_aggregation: sum
+  - name: result_delete_files
+    expression:
+      sql: result_delete_files
+    display_name: Delete files
+    description: Delete files the scan planned to read.
+    datatype: Integer
+    extended_metadata:
+      default_aggregation: sum
+  - name: total_file_size_bytes
+    expression:
+      sql: total_file_size_bytes
+    display_name: Bytes planned
+    description: Size of the files the scan planned to read.
+    datatype: Integer
+    ai_context:
+      synonyms: [scanned bytes, bytes read]
+    extended_metadata:
+      default_aggregation: sum
+  - name: total_data_manifests
+    expression:
+      sql: total_data_manifests
+    display_name: Data manifests
+    description: Data manifests of the snapshot.
+    datatype: Integer
+    extended_metadata:
+      default_aggregation: sum
+      group_labels: [Details]
+  - name: scanned_data_manifests
+    expression:
+      sql: scanned_data_manifests
+    display_name: Data manifests scanned
+    description: Data manifests the planning read.
+    datatype: Integer
+    extended_metadata:
+      default_aggregation: sum
+      group_labels: [Details]
+  - name: skipped_data_manifests
+    expression:
+      sql: skipped_data_manifests
+    display_name: Data manifests skipped
+    description: Data manifests skipped by partition pruning.
+    datatype: Integer
+    extended_metadata:
+      default_aggregation: sum
+      group_labels: [Details]
+  - name: total_delete_manifests
+    expression:
+      sql: total_delete_manifests
+    display_name: Delete manifests
+    description: Delete manifests of the snapshot.
+    datatype: Integer
+    extended_metadata:
+      default_aggregation: sum
+      group_labels: [Details]
+  - name: scanned_delete_manifests
+    expression:
+      sql: scanned_delete_manifests
+    display_name: Delete manifests scanned
+    description: Delete manifests the planning read.
+    datatype: Integer
+    extended_metadata:
+      default_aggregation: sum
+      group_labels: [Details]
+  - name: skipped_delete_manifests
+    expression:
+      sql: skipped_delete_manifests
+    display_name: Delete manifests skipped
+    description: Delete manifests skipped.
+    datatype: Integer
+    extended_metadata:
+      default_aggregation: sum
+      group_labels: [Details]
+  - name: skipped_data_files
+    expression:
+      sql: skipped_data_files
+    display_name: Data files skipped
+    description: Data files skipped by statistics.
+    datatype: Integer
+    extended_metadata:
+      default_aggregation: sum
+  - name: skipped_delete_files
+    expression:
+      sql: skipped_delete_files
+    display_name: Delete files skipped
+    description: Delete files skipped.
+    datatype: Integer
+    extended_metadata:
+      default_aggregation: sum
+      group_labels: [Details]
+  - name: planning_duration_ms
+    expression:
+      sql: planning_duration_ms
+    display_name: Planning time (ms)
+    description: Time spent planning the scan in milliseconds.
+    datatype: Integer
+    extended_metadata:
+      default_aggregation: avg
+  - name: first_copied_at
+    expression:
+      sql: first_copied_at
+    display_name: First copied at
+    description: When the bronze task first copied the source row (UTC).
+    datatype: DateTime
+    dimension:
+      is_time: false
+    extended_metadata:
+      hidden: true
+  - name: loaded_at
+    expression:
+      sql: loaded_at
+    display_name: Loaded at
+    description: When the row was last written to this table (UTC).
+    datatype: DateTime
+    dimension:
+      is_time: false
+    extended_metadata:
+      hidden: true
+  - name: copy_task
+    expression:
+      sql: copy_task
+    display_name: Copy task
+    description: >-
+      The writer of the bronze row: the Airflow task `<dag_id>.<task_id>`, or `jupyter.<notebook>`.
+    datatype: String
+    dimension:
+      is_time: false
+    extended_metadata:
+      hidden: true
+  metrics:
+  - name: scans
+    expression:
+      sql: COUNT(*)
+    display_name: Scans
+    description: Table scans reported.
+    datatype: Integer
+    ai_context:
+      synonyms: [reads, table reads]
+    extended_metadata:
+      group_labels: [Scans]
+  - name: scanned_bytes
+    expression:
+      sql: SUM(total_file_size_bytes)
+    display_name: Bytes planned
+    description: Size of the files scans planned to read.
+    datatype: Integer
+    ai_context:
+      synonyms: [bytes read, data read]
+    extended_metadata:
+      group_labels: [Scans]
+  - name: scanned_data_files
+    expression:
+      sql: SUM(result_data_files)
+    display_name: Data files planned
+    description: Data files scans planned to read.
+    datatype: Integer
+    extended_metadata:
+      group_labels: [Scans]
+  - name: skipped_data_files_total
+    expression:
+      sql: SUM(skipped_data_files)
+    display_name: Data files skipped
+    description: Data files skipped by statistics.
+    datatype: Integer
+    extended_metadata:
+      group_labels: [Scans]
+      desired_direction: higher_is_better
+  - name: manifest_skip_rate
+    expression:
+      sql: SUM(skipped_data_manifests) / NULLIF(SUM(total_data_manifests), 0)
+    display_name: Manifest skip rate
+    description: Share of data manifests skipped by partition pruning (0 to 1).
+    datatype: Float
+    ai_context:
+      synonyms: [pruning rate]
+    extended_metadata:
+      group_labels: [Scans]
+      desired_direction: higher_is_better
+  - name: average_planning_ms
+    expression:
+      sql: AVG(planning_duration_ms)
+    display_name: Average planning time (ms)
+    description: Average scan planning time in milliseconds.
+    datatype: Float
+    extended_metadata:
+      group_labels: [Scans]
+      desired_direction: lower_is_better
+
+- name: polaris_commit_report
+  source: lakehouse.audit_lh.polaris_commit_report
+  primary_key: [report_id]
+  description: >-
+    One row per Iceberg table commit reported to Polaris: who wrote which table with which engine, the operation,
+    the files, records and bytes added and removed, and the table's totals after the commit.
+  ai_context:
+    instructions: >-
+      Fact table, one row per commit (a write). total_* columns are the table's totals after the commit (use the
+      latest per table, never sum them). A table-creating write has no commit report.
+    synonyms: [commits, table writes, writes]
+  fields:
+  - name: report_id
+    expression:
+      sql: report_id
+    display_name: Report
+    description: The report's ID.
+    datatype: String
+    dimension: {}
+  - name: event_time
+    expression:
+      sql: event_time
+    display_name: Event time
+    description: When Polaris recorded it (UTC).
+    datatype: DateTime
+    dimension: {}
+  - name: event_date
+    expression:
+      sql: event_date
+    display_name: Event date
+    description: Day of the event (UTC); the table's partition.
+    datatype: Date
+    dimension: {}
+    ai_context:
+      synonyms: *id001
+  - name: request_id
+    expression:
+      sql: request_id
+    display_name: Request
+    description: The REST request that sent it.
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: principal
+    expression:
+      sql: principal
+    display_name: Principal
+    description: The Polaris principal (person or service identity) behind the call.
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: *id002
+  - name: actor_type
+    expression:
+      sql: actor_type
+    display_name: Actor type
+    description: What kind of actor the principal is.
+    datatype: String
+    dimension: {}
+    ai_context:
+      instructions: >-
+        actor_type codes: person (a human principal), product_writer (a data product's writer srv-<product>-writer),
+        platform_service (platform identities such as StarRocks's service-account-srv-starrocks or the reconcilers),
+        unknown.
+  - name: engine
+    expression:
+      sql: engine
+    display_name: Engine
+    description: 'The engine that sent the report: spark or starrocks.'
+    datatype: String
+    dimension: {}
+  - name: engine_version
+    expression:
+      sql: engine_version
+    display_name: Engine version
+    description: Version of the engine.
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: iceberg_version
+    expression:
+      sql: iceberg_version
+    display_name: Iceberg version
+    description: Version of the Iceberg library.
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: catalog_name
+    expression:
+      sql: catalog_name
+    display_name: Catalog
+    description: 'The Polaris catalog: lakehouse (prod), lakehouse_uat, lakehouse_dev.'
+    datatype: String
+    dimension: {}
+  - name: namespace
+    expression:
+      sql: namespace
+    display_name: Namespace
+    description: The table's namespace (database).
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: *id003
+  - name: table_name
+    expression:
+      sql: table_name
+    display_name: Table
+    description: The Iceberg table.
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: *id005
+  - name: table_id
+    expression:
+      sql: table_id
+    display_name: Table ID
+    description: Iceberg's table identifier in the report.
+    datatype: Integer
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: data_product
+    expression:
+      sql: data_product
+    display_name: Data product
+    description: >-
+      The data product that owns the table or namespace. Derived from the catalog and namespace: lakehouse/<product>_lh
+      = prod, lakehouse_uat/<product>_lhuat = uat, lakehouse_dev/<product>_lhdev = dev.
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: *id004
+  - name: environment
+    expression:
+      sql: environment
+    display_name: Environment
+    description: >-
+      prod, uat or dev, or empty when unknown. Derived from the catalog and namespace: lakehouse/<product>_lh =
+      prod, lakehouse_uat/<product>_lhuat = uat, lakehouse_dev/<product>_lhdev = dev.
+    datatype: String
+    dimension: {}
+  - name: snapshot_id
+    expression:
+      sql: snapshot_id
+    display_name: Snapshot
+    description: The Iceberg snapshot read or written.
+    datatype: Integer
+    dimension: {}
+  - name: sequence_number
+    expression:
+      sql: sequence_number
+    display_name: Sequence number
+    description: Iceberg sequence number of the commit.
+    datatype: Integer
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: operation
+    expression:
+      sql: operation
+    display_name: Operation
+    description: Iceberg operation of the commit.
+    datatype: String
+    dimension: {}
+    ai_context:
+      instructions: >-
+        operation codes: append (rows added), overwrite (rows replaced, MERGE), delete (rows removed), replace (files
+        rewritten, compaction).
+  - name: added_data_files
+    expression:
+      sql: added_data_files
+    display_name: Data files added
+    description: Data files added.
+    datatype: Integer
+    extended_metadata:
+      default_aggregation: sum
+  - name: removed_data_files
+    expression:
+      sql: removed_data_files
+    display_name: Data files removed
+    description: Data files removed.
+    datatype: Integer
+    extended_metadata:
+      default_aggregation: sum
+  - name: total_data_files
+    expression:
+      sql: total_data_files
+    display_name: Data files after
+    description: The table's data files after the commit.
+    datatype: Integer
+    extended_metadata:
+      default_aggregation: max
+  - name: added_delete_files
+    expression:
+      sql: added_delete_files
+    display_name: Delete files added
+    description: Delete files added.
+    datatype: Integer
+    extended_metadata:
+      default_aggregation: sum
+      group_labels: [Details]
+  - name: removed_delete_files
+    expression:
+      sql: removed_delete_files
+    display_name: Delete files removed
+    description: Delete files removed.
+    datatype: Integer
+    extended_metadata:
+      default_aggregation: sum
+      group_labels: [Details]
+  - name: total_delete_files
+    expression:
+      sql: total_delete_files
+    display_name: Delete files after
+    description: The table's delete files after the commit.
+    datatype: Integer
+    extended_metadata:
+      default_aggregation: max
+      group_labels: [Details]
+  - name: added_records
+    expression:
+      sql: added_records
+    display_name: Records added
+    description: Rows added.
+    datatype: Integer
+    ai_context:
+      synonyms: [rows added, rows written]
+    extended_metadata:
+      default_aggregation: sum
+  - name: removed_records
+    expression:
+      sql: removed_records
+    display_name: Records removed
+    description: Rows removed.
+    datatype: Integer
+    ai_context:
+      synonyms: [rows deleted]
+    extended_metadata:
+      default_aggregation: sum
+  - name: total_records
+    expression:
+      sql: total_records
+    display_name: Records after
+    description: The table's rows after the commit.
+    datatype: Integer
+    ai_context:
+      synonyms: [row count, table size]
+    extended_metadata:
+      default_aggregation: max
+  - name: added_file_size_bytes
+    expression:
+      sql: added_file_size_bytes
+    display_name: Bytes added
+    description: Bytes added.
+    datatype: Integer
+    extended_metadata:
+      default_aggregation: sum
+  - name: removed_file_size_bytes
+    expression:
+      sql: removed_file_size_bytes
+    display_name: Bytes removed
+    description: Bytes removed.
+    datatype: Integer
+    extended_metadata:
+      default_aggregation: sum
+  - name: total_file_size_bytes
+    expression:
+      sql: total_file_size_bytes
+    display_name: Bytes after
+    description: The table's size in bytes after the commit.
+    datatype: Integer
+    extended_metadata:
+      default_aggregation: max
+  - name: duration_ms
+    expression:
+      sql: duration_ms
+    display_name: Commit time (ms)
+    description: Time the commit took in milliseconds.
+    datatype: Integer
+    extended_metadata:
+      default_aggregation: avg
+  - name: attempts
+    expression:
+      sql: attempts
+    display_name: Attempts
+    description: Commit attempts (more than 1 means a conflict was retried).
+    datatype: Integer
+    extended_metadata:
+      default_aggregation: max
+  - name: first_copied_at
+    expression:
+      sql: first_copied_at
+    display_name: First copied at
+    description: When the bronze task first copied the source row (UTC).
+    datatype: DateTime
+    dimension:
+      is_time: false
+    extended_metadata:
+      hidden: true
+  - name: loaded_at
+    expression:
+      sql: loaded_at
+    display_name: Loaded at
+    description: When the row was last written to this table (UTC).
+    datatype: DateTime
+    dimension:
+      is_time: false
+    extended_metadata:
+      hidden: true
+  - name: copy_task
+    expression:
+      sql: copy_task
+    display_name: Copy task
+    description: >-
+      The writer of the bronze row: the Airflow task `<dag_id>.<task_id>`, or `jupyter.<notebook>`.
+    datatype: String
+    dimension:
+      is_time: false
+    extended_metadata:
+      hidden: true
+  metrics:
+  - name: commits
+    expression:
+      sql: COUNT(*)
+    display_name: Commits
+    description: Table commits reported.
+    datatype: Integer
+    ai_context:
+      synonyms: [writes, table writes]
+    extended_metadata:
+      group_labels: [Commits]
+  - name: records_added
+    expression:
+      sql: SUM(added_records)
+    display_name: Records added
+    description: Rows added by commits.
+    datatype: Integer
+    ai_context:
+      synonyms: [rows written, rows added]
+    extended_metadata:
+      group_labels: [Commits]
+  - name: records_removed
+    expression:
+      sql: SUM(removed_records)
+    display_name: Records removed
+    description: Rows removed by commits.
+    datatype: Integer
+    ai_context:
+      synonyms: [rows deleted]
+    extended_metadata:
+      group_labels: [Commits]
+  - name: bytes_added
+    expression:
+      sql: SUM(added_file_size_bytes)
+    display_name: Bytes added
+    description: Bytes added by commits.
+    datatype: Integer
+    ai_context:
+      synonyms: [data written]
+    extended_metadata:
+      group_labels: [Commits]
+  - name: bytes_removed
+    expression:
+      sql: SUM(removed_file_size_bytes)
+    display_name: Bytes removed
+    description: Bytes removed by commits.
+    datatype: Integer
+    extended_metadata:
+      group_labels: [Commits]
+  - name: data_files_added
+    expression:
+      sql: SUM(added_data_files)
+    display_name: Data files added
+    description: Data files added by commits.
+    datatype: Integer
+    extended_metadata:
+      group_labels: [Commits]
+  - name: average_commit_ms
+    expression:
+      sql: AVG(duration_ms)
+    display_name: Average commit time (ms)
+    description: Average commit time in milliseconds.
+    datatype: Float
+    extended_metadata:
+      group_labels: [Commits]
+      desired_direction: lower_is_better
+  - name: retried_commits
+    expression:
+      sql: COUNT(CASE WHEN attempts > 1 THEN 1 END)
+    display_name: Retried commits
+    description: Commits that needed more than one attempt (conflicts).
+    datatype: Integer
+    ai_context:
+      synonyms: [commit conflicts]
+    extended_metadata:
+      group_labels: [Commits]
+      desired_direction: lower_is_better

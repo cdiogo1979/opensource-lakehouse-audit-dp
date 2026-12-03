@@ -27,6 +27,8 @@ StarRocks FE --AuditLoader (platform)--> starrocks_audit_db__.starrocks_audit_tb
 - **Enrichment as a Python UDF** in the DataFrame plan (since 2026-12-02; before, on the driver in chunks); workers import `notebooks` (`job_runtime.ship_package` in Jupyter).
 - **Privacy**: credentials redacted in bronze and silver (StarRocks also masks `IDENTIFIED BY`); full SQL only for owners and developers; analysts see masked views only.
 - **Retention**: nothing deletes bronze or silver rows.
+- **Semantic model:** `semantic_models/starrocks/starrocks.yml` (`audit_starrocks`): `starrocks_audit_event` (key `event_key`) and `starrocks_audit_table_access`, joined on `event_key`; 18 metrics (queries, failures, cost, time, logins, table access); `sql_text` and `payload` left out.
+- **Duplicate repair:** manual `starrocks_remove_duplicates` (`ops/ops_remove_duplicates.py`, `notebooks/common/dedup_tables.py`), confirmed with the environment's name: rewrites only the `event_date` partitions holding a duplicate key, keeping one row per key (events: earliest `loaded_at`), one Iceberg dynamic overwrite per table, a no-op without duplicates. Used once in prod on 2026-12-03 (987 events, 105 table accesses from two concurrent catch-up runs on 2026-12-02).
 
 ## Verified
 2026-11-26: uat (728 events = 728 keys) and production (1068 = 1068) loads; five views active in both; analysts limited to the views.
