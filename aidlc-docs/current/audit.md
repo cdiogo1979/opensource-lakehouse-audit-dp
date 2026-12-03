@@ -25,3 +25,13 @@ The complete audit history through intent `20261203-observability-product-docs` 
 **Email**: cdiogo@gmail.com
 
 ---
+
+## Production checks and where checks belong
+**Timestamp**: 2026-12-03T12:30:00Z
+**User Input**: "should this checks not be part of the build process ? also for tcph data product?" / "i can create a credential in jenkins for starroks for a jenkins-reader user" / "what is the deploy time feedback?" / "we did not plan to convert the model into materalized views.." / "in the future i will want the same model file to be use to build bi tool model and also agent , so lets leave the build out for now"
+**AI Response**: "Production checks run by the user (read-only): all metrics and 20 of 21 examples run; Polaris, Airflow and lineage keys unique; 6 of 7 relationships fully resolve. Findings: starrocks_audit_event 987 duplicate event_key (same rows loaded twice 4 s apart on 2026-12-02 11:19, a data defect), starrocks_audit_table_access 105 true duplicates, 42 Airflow log entries of runs Airflow deleted (expected). The lineage downstream example now uses tpch_orders_db_brz (returns rows). Advised against a Jenkins StarRocks credential; proposed deploy-time checks. User decision: no data checks in build or deploy for now (TR-7); clarified that a model deploy doesn't create materialized views."
+**Context**: CONSTRUCTION - Build and Test; duplicate diagnostics pending.
+**User**: cdiogo1979
+**Email**: cdiogo@gmail.com
+
+---

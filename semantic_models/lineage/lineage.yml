@@ -46,12 +46,12 @@ ai_context:
     FROM lakehouse.audit_lh.lineage_table_latest
     WHERE input_table_count = 0 ORDER BY catalog, namespace, table_name
   - |-
-    Which tables read the production table tpch_orders (downstream), per day?
+    Which tables are written from the production bronze table tpch_orders_db_brz (downstream), per day?
     SELECT o.event_date, o.catalog, o.namespace, o.table_name, count(DISTINCT o.run_id) AS runs
     FROM lakehouse.audit_lh.lineage_dataset o
     JOIN lakehouse.audit_lh.lineage_dataset i ON i.run_id = o.run_id AND i.direction = 'input' AND NOT i.self_reference
     WHERE o.direction = 'output' AND o.table_name IS NOT NULL
-      AND i.catalog = 'lakehouse' AND i.namespace = 'default_lh' AND i.table_name = 'tpch_orders'
+      AND i.catalog = 'lakehouse' AND i.namespace = 'default_lh' AND i.table_name = 'tpch_orders_db_brz'
     GROUP BY o.event_date, o.catalog, o.namespace, o.table_name ORDER BY o.event_date DESC
 
 datasets:

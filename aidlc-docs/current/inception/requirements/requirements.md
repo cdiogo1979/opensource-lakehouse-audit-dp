@@ -133,6 +133,7 @@ Every model describes the shared dimensions the same way:
   `jsonschema` is added to `requirements-dev.txt`.
 - **TR-5:** The README gets a "Semantic models" section, and each subproject section points to its model. The knowledge docs record the models at closure.
 - **TR-6:** Every file passes the Ossie validator (`validation/validate.py`).
+- **TR-7 (2026-12-03, user decision):** The checks against data (keys, joins, metrics, examples) are run by hand for this intent; they are not part of the build or a deploy for now ("lets leave the build out for now"). The same model file is meant to feed both the BI tool model and the AI agent later. CI keeps the file tests (TR-4). A Jenkins StarRocks credential was considered and not adopted (PR code could read data through it; models can reference columns not yet deployed).
 
 ## Extensions
 - **Security baseline:** enabled. No secrets. Raw text columns are left out (D2). Production checks are read-only.
