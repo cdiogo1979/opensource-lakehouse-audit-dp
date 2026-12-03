@@ -1,0 +1,17 @@
+{
+  "apiVersion": "lakehouse.local/workflow/v1",
+  "name": "starrocks_remove_duplicates",
+  "description": "Manual: removes duplicate rows from the starrocks silver tables (two loads at once can insert rows twice), rewriting only the days that hold duplicates and keeping one row per key. Run outside starrocks_audit (minutes 20 to 30). Runs only when the trigger form's task_args field is {\"starrocks_remove_duplicates\": {\"confirm\": \"<environment>\"}}.",
+  "schedule": null,
+  "tags": [
+    "starrocks",
+    "audit",
+    "ops"
+  ],
+  "tasks": [
+    {
+      "name": "starrocks_remove_duplicates",
+      "entrypoint": "ops/ops_remove_duplicates.py"
+    }
+  ]
+}

@@ -567,6 +567,7 @@ There is one StarRocks instance, so every environment (prod, uat and dev) pulls 
   - to reprocess everything, delete the checkpoint `<checkpoint_path>/starrocks/starrocks_audit_event` (only this one) and run `starrocks_audit`: the insert-only merge adds only missing rows;
   - `unparsed` rows (payload unreadable) are kept with the raw payload and counted in the run's summary log; gold views ignore them;
   - re-running `starrocks_deploy` is safe: it never alters an existing table and fails if the columns differ from the contract.
+  - duplicate silver rows (two loads at once through one checkpoint, as two catch-up runs did on 2026-12-02): trigger the manual `starrocks_remove_duplicates` with `{"starrocks_remove_duplicates": {"confirm": "prod"}}` in `task_args` (`uat` in `audit-uat-...`), outside minutes 20 to 30. It rewrites only the days that hold a duplicate key, keeps one row per key (for events the earliest `loaded_at`), and changes nothing when there are none (`notebooks/common/dedup_tables.py`).
 - **Limits**: tables named in SQL are found by a tokenizer, not a full parser, so unusual syntax can be missed; audit rows older than the staging table's 7 days can't be pulled again.
 
 ### `polaris`: Polaris catalog audit

@@ -45,3 +45,13 @@ The complete audit history through intent `20261203-observability-product-docs` 
 **Email**: cdiogo@gmail.com
 
 ---
+
+## Duplicate cleanup (TR-8)
+**Timestamp**: 2026-12-03T13:30:00Z
+**User Input**: "merged, create the uat>main pr" / "lets quickly do 2"
+**AI Response**: "Promotion PR #27 opened. Production is written only through Airflow as srv-audit-writer, so the cleanup is a manual, confirmed ops workflow starrocks_remove_duplicates: one deduplicating query per silver table, written with Iceberg dynamic partition overwrite (only partitions with a duplicate key; events keep the earliest loaded_at); no collects or counts. Tests: unit tests and a real Iceberg test in the Spark image (later copy removed, clean partition's files untouched, second run changes nothing). 540 tests, 15 Spark tests and code quality pass. PR into uat; the user runs it in uat and prod."
+**Context**: CONSTRUCTION complete for TR-8; Deploy handoff.
+**User**: cdiogo1979
+**Email**: cdiogo@gmail.com
+
+---
