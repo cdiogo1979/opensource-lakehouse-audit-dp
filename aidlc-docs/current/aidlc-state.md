@@ -3,7 +3,7 @@
 ## Project Information
 - Project Type: Brownfield
 - Start Date: 2026-12-03T11:00:00Z
-- Current Stage: CONSTRUCTION - Build and Test
+- Current Stage: DEPLOY - handoff (PR into uat)
 - Intent: Semantic models for the audit data product, one Apache Ossie model per source (StarRocks, Polaris, Airflow, lineage), over the silver and lineage gold tables.
 - Intent ID: 20261203-audit-semantic-models
 - Previous Intent: aidlc-docs/archive/20261203-observability-product-docs (closed)
@@ -23,9 +23,9 @@
 ### CONSTRUCTION PHASE
 - [x] Functional Design, NFR, Infrastructure — SKIP
 - [x] Code Generation — `semantic_models/{starrocks,polaris,airflow,lineage}/*.yml`, `semantic_models/ossie-schema.json`, `tests/semantic_models/`, README
-- [ ] Build and Test — Ossie validator passed (four models), 531 tests and code quality passed; production read-only checks (keys, joins, metrics, examples) pending, run by the user
+- [x] Build and Test — 2026-12-03: Ossie validator (four models), 531 tests, code quality; production checks run by the user (read-only): every metric and example runs and returns rows, keys and relationships hold except data findings outside the models (StarRocks silver duplicates from two concurrent runs on 2026-12-02 11:18; Airflow log entries of deleted runs, noted in the model)
 ### DEPLOY PHASE
-- [ ] Deploy handoff
+- [ ] Deploy handoff — PR into uat
 
 ## Extension Configuration
 | Extension | Enabled | Decided At |
@@ -38,7 +38,7 @@
 <!-- intent-lifecycle:start -->
 ```json
 {
-  "current_stage": "CONSTRUCTION - Build and Test",
+  "current_stage": "DEPLOY - handoff (PR into uat)",
   "intent_id": "20261203-audit-semantic-models",
   "name": "Audit Semantic Models",
   "previous_intent": "aidlc-docs/archive/20261203-observability-product-docs",

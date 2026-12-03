@@ -35,3 +35,13 @@ The complete audit history through intent `20261203-observability-product-docs` 
 **Email**: cdiogo@gmail.com
 
 ---
+
+## Build and Test: duplicate diagnostics
+**Timestamp**: 2026-12-03T13:00:00Z
+**User Input**: "done"
+**AI Response**: "Diagnostics (read-only, run by the user): all 1974 duplicated starrocks_audit_event rows (987 keys) were loaded at 2026-12-02 11:19 and are identical except loaded_at; the 105 duplicated table-access keys are the same incident. Cause: two audit-main-starrocks_audit runs (catch-up of 2026-12-01 20:20 and 2026-12-02 10:20) ran the silver task concurrently (11:18:33 and 11:18:34) through one checkpoint; the platform DAG factory doesn't set max_active_runs (Airflow default 16). Models unchanged (event_key is the identity); airflow_audit_log notes that log entries of deleted runs have no run. Follow-ups outside this intent: platform max_active_runs = 1 for product DAGs; one-off removal of the duplicated StarRocks silver rows in prod."
+**Context**: Build and Test complete; Deploy handoff (PR into uat).
+**User**: cdiogo1979
+**Email**: cdiogo@gmail.com
+
+---

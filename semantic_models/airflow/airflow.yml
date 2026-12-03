@@ -828,7 +828,8 @@ datasets:
   ai_context:
     instructions: >-
       Fact table, one row per audit log entry. dag_id, run_id and task_id are empty for entries not about a run.
-      Command lines and extra details are not modelled.
+      Airflow keeps log entries of runs it later deleted, so a few entries have no matching airflow_dag_run row
+      (use a LEFT JOIN). Command lines and extra details are not modelled.
     synonyms: [Airflow audit log, user actions, Airflow log]
   fields:
   - name: log_id
