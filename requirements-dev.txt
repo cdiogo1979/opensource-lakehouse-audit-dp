@@ -1,6 +1,7 @@
 # Development and configuration-loader test dependencies; runtime platform
 # dependencies for Airflow and Spark are managed externally.
 PyYAML
+jsonschema  # semantic model tests: the pinned Apache Ossie schema
 hypothesis
 pytest
 black==26.5.1
