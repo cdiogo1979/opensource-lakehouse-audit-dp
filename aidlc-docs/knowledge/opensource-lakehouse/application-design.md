@@ -32,6 +32,9 @@ This repository is the **`audit` data product** of the `opensource-lakehouse-inf
 ## Spark jobs (since 2026-12-02)
 Silver jobs keep each micro-batch a DataFrame: never collected to the driver, no RDDs, no `createDataFrame` from local rows, no row counts, no cache (a cached batch hides its source from OpenLineage). Python-only rules run as Python UDFs (`spark_frames.py`; workers import `notebooks` through `PYTHONPATH` in Airflow and `job_runtime.ship_package` in Jupyter). `tests/spark/` (`scripts/verify/spark-tests.sh`, runtime image) checks the DataFrame code.
 
+## Using the product (README)
+The README opens with the product as a whole: what it answers, the four sources through bronze, silver and gold with their schedules, a table catalog, where to query each environment, checked example queries, the joins across sources (Spark application ID with Polaris `metadata.app-id`; lineage root DAG and task with `airflow_task_attempt`; `copy_task`; principals; snapshot IDs), and operations (load and view refresh minutes, catch-up windows, resets, limits). The platform side: `docs/reference/observability.md` in `opensource-lakehouse-infra`.
+
 ## Naming conventions (AGENTS.md)
 Notebooks `<layer>_<action>.py`; bronze tables `<project>_<entity>_<source>_brz`; silver tables `<project>_<entity>`; table locations `<storage_path>/<catalog_name>/<database_name>/<table>`; workflows `<project>_<purpose>`; tasks `<target_table>_load`; checkpoints `<checkpoint_path>/<project>/<target_table>` (per source, `<checkpoint_path>/airflow/<source>`, where two streams feed one table); views `mv_<project>_<purpose>` or named for an aggregate's dimensions.
 
