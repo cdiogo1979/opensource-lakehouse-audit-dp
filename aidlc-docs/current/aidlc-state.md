@@ -3,7 +3,7 @@
 ## Project Information
 - Project Type: Brownfield
 - Start Date: 2026-12-03T11:00:00Z
-- Current Stage: DEPLOY - handoff (PR into uat)
+- Current Stage: DEPLOY - closure
 - Intent: Semantic models for the audit data product, one Apache Ossie model per source (StarRocks, Polaris, Airflow, lineage), over the silver and lineage gold tables.
 - Intent ID: 20261203-audit-semantic-models
 - Previous Intent: aidlc-docs/archive/20261203-observability-product-docs (closed)
@@ -28,7 +28,8 @@
 - [x] Build and Test (TR-8) — 540 tests, 15 Spark tests, code quality
 ### DEPLOY PHASE
 - [x] Deploy handoff — PR #26 (uat), #27 (main)
-- [ ] Deploy handoff (TR-8) — PR into uat; then the user runs `starrocks_remove_duplicates` in uat and prod and re-runs the duplicate checks
+- [x] Deploy handoff (TR-8) — PR #28 (uat), #29 (main); run in prod by the user; 0 duplicate keys on 2026-12-03
+- [x] Verification — `construction/build-and-test/build-and-test-summary.md`
 
 ## Extension Configuration
 | Extension | Enabled | Decided At |
@@ -41,11 +42,13 @@
 <!-- intent-lifecycle:start -->
 ```json
 {
-  "current_stage": "DEPLOY - handoff (PR into uat)",
+  "archive": "aidlc-docs/archive/20261203-audit-semantic-models",
+  "current_stage": "DEPLOY - closure",
   "intent_id": "20261203-audit-semantic-models",
   "name": "Audit Semantic Models",
   "previous_intent": "aidlc-docs/archive/20261203-observability-product-docs",
-  "status": "ACTIVE"
+  "status": "CLOSED",
+  "summary": "aidlc-docs/archive/20261203-audit-semantic-models/intent-summary.md"
 }
 ```
 <!-- intent-lifecycle:end -->
