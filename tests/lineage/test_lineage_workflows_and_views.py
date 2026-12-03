@@ -56,7 +56,7 @@ def test_exactly_the_planned_views_exist():
 def test_platform_file_rules_and_refresh(name):
     sql = text(name)
     assert re.match(
-        r"CREATE MATERIALIZED VIEW \$\{mv_database\}\." + name + r"\nCOMMENT '[^';]+'\nPARTITION BY event_date\nREFRESH ASYNC START\('2026-12-03 00:15:00'\) EVERY \(INTERVAL 1 HOUR\)\nAS\n", sql
+        r"CREATE MATERIALIZED VIEW \$\{mv_database\}\." + name + r"\nCOMMENT '[^';]+'\nPARTITION BY event_date\nREFRESH ASYNC START\('2026-12-02 00:15:00'\) EVERY \(INTERVAL 1 HOUR\)\nAS\n", sql
     )
     assert ";" not in sql
     assert set(re.findall(r"\$\{[^}]*\}", sql)) == {"${mv_database}", "${catalog}", "${namespace}"}
@@ -74,3 +74,12 @@ def test_edges_leave_out_self_references_and_unresolved_tables():
     assert "NOT i.self_reference" in text("mv_lineage_table_edge_day") and "i.table_name IS NOT NULL" in text("mv_lineage_table_edge_day")
     assert "WHERE NOT self_reference AND input_table IS NOT NULL" in text("mv_lineage_column_edge_day")
     assert "WHERE run_level = 'application'" in text("mv_lineage_run_day")
+
+
+def test_every_view_refresh_starts_in_the_past():
+    """A START in the future means no scheduled refresh until then: the view keeps its first contents (found in production, 2026-12-02)."""
+    from datetime import datetime
+
+    for path in sorted((REPOSITORY_ROOT / "materialized_views").glob("*/*.sql")):
+        start = re.search(r"REFRESH ASYNC START\('([0-9-]+ [0-9:]+)'\)", path.read_text())
+        assert start and datetime.fromisoformat(start.group(1)) <= datetime.now(), path.name
