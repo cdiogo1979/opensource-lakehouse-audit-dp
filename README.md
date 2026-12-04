@@ -132,7 +132,7 @@ WHERE catalog = 'lakehouse' AND namespace = 'default_lh' AND table_name = 'tpch_
 |---|---|---|
 | A Spark run and its Iceberg scans and commits | `lineage_run.application_id` = `get_json_string(polaris_scan_report.metadata, '$.app-id')` (same for commit reports) | below |
 | A Spark run and its Airflow task try | `lineage_run.root_dag_id`, `root_task_id` = `airflow_task_attempt.dag_id`, `task_id`, with `started_at` inside the try | below |
-| A row and the task that copied it | `copy_task` (`<dag_id>.<task_id>`; `bronze_ingestion` for rows loaded before 2026-12-02) = the Airflow task | `airflow_task_attempt` |
+| A row and the task that copied it | `copy_task` (`<dag_id>.<task_id>`; `bronze_ingestion` for rows loaded before 2026-12-02) = the Airflow task; StarRocks, Polaris and lineage rows (Airflow silver has no `copy_task`) | `airflow_task_attempt` |
 | A person's or service's activity across engines | StarRocks `user`, Polaris `principal`, Airflow `triggering_user` / `actor`, with `actor_type` (`person`, `product_writer`, `platform_service`, `scheduler`) | |
 | A lineage write and its Iceberg commit | `lineage_dataset.snapshot_id` = `polaris_commit_report.snapshot_id` | |
 
@@ -620,7 +620,7 @@ There is one Airflow, so every environment (prod, uat and dev) pulls the same re
 | bronze | `airflow_dag_run_db_brz`, `airflow_task_instance_db_brz`, `airflow_task_history_db_brz`, `airflow_log_db_brz` | The view rows as pulled: id (`id` or `task_instance_id`), `event_time` (the row's change time, UTC), `payload` (the row as canonical JSON), `copied_at`, `copy_task`. Append-only: a run or try is pulled again each time it changes, so bronze holds every version seen. Created by `deploy/deploy_bronze_tables.py`. |
 | silver | `airflow_dag_run` | One row per run at its latest version: DAG, data product, environment and workflow (from `<product>-main\|uat-<workflow>`), run type, trigger, triggering user and actor type (`scheduler`, `person`, `product_writer`, `platform_service`), state, `failed`, times, run, queue and delay durations (seconds), `conf` (secret-named values as `***`), `conf_argument_names` (`task.argument`). |
 | silver | `airflow_task_attempt` | One row per task try (current tries and earlier ones together) at its latest version: state, `attempted` (try > 0), `failed`, `retried`, times, duration, operator, pool, queue, host. Tasks that never ran (`upstream_failed`) are kept with `attempted = false`. |
-| silver | `airflow_audit_log` | One row per audit log entry: event and `event_category` (`task_state`, `cli`, `user_action`), DAG and task, actor and actor type, `command` (CLI command line) and `extra`, both with secret values as `***`. |
+| silver | `airflow_audit_log` | One row per audit log entry: event and `event_category` (`task_state`, `cli`, `user_action`), DAG and task, actor and actor type, `command` (CLI command line) and `extra`, both with secret values as `***`. Each silver table also has `payload`, `first_copied_at` and `loaded_at`, but no `copy_task`. |
 | gold | `mv_airflow_run_day` | Runs, failed runs, average and longest duration and delay per day, DAG, run type, actor type and state. |
 | gold | `mv_airflow_task_failure_day` | Attempts, failed and retried attempts, upstream failures per day, DAG and task. |
 | gold | `mv_airflow_user_action_day` | CLI and UI/API actions per day, actor, actor type, event and product. |
@@ -682,7 +682,7 @@ Every subproject has a manual, irreversible workflow `<project>_reset` (`ops/ops
 - **Run it** between two loads: trigger `audit-uat-<project>_reset` (or `audit-main-...`) and enter `{"<project>_reset_tables": {"confirm": "uat"}}` in the trigger form's `task_args` field (`prod` for `audit-main`; as raw JSON configuration it is `{"task_args": {"<project>_reset_tables": {"confirm": "uat"}}}`). Any other value is refused before anything is deleted.
 - **What is reloaded**: `starrocks` only the AuditLoader's 7 days, `polaris` and `lineage` 30 days, `airflow` everything (Airflow keeps its rows). Older rows are gone for good.
 
-**`copy_task`**: every bronze row records the task that copied it: in Airflow `<dag_id>.<task_id>` (for example `audit-uat-lineage_audit.lineage_audit_brz_load`, from the platform's `LAKEHOUSE_JOB_NAME`), in Jupyter `jupyter.<notebook>`; rows loaded before 2026-12-02 say `bronze_ingestion`.
+**`copy_task`**: every bronze row records the task that copied it: in Airflow `<dag_id>.<task_id>` (for example `audit-uat-lineage_audit.lineage_audit_brz_load`, from the platform's `LAKEHOUSE_JOB_NAME`), in Jupyter `jupyter.<notebook>`; rows loaded before 2026-12-02 say `bronze_ingestion`. The StarRocks, Polaris and lineage silver tables carry it on. The Airflow silver tables don't: there it would only name the `airflow_audit` loader, whose runs are already rows of the Airflow source, so the silver run dropped the column from existing tables (2026-12-04). Airflow bronze keeps it.
 
 ### Silver jobs: DataFrames only
 

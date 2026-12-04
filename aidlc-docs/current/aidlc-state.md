@@ -2,53 +2,33 @@
 
 ## Project Information
 - Project Type: Brownfield
-- Start Date: 2026-12-03T11:00:00Z
-- Current Stage: DEPLOY - closure
-- Intent: Semantic models for the audit data product, one Apache Ossie model per source (StarRocks, Polaris, Airflow, lineage), over the silver and lineage gold tables.
-- Intent ID: 20261203-audit-semantic-models
-- Previous Intent: aidlc-docs/archive/20261203-observability-product-docs (closed)
-- Related intents: opensource-lakehouse-sample-dp `20261130-tpch-semantic-model` (the first Ossie model); opensource-lakehouse-infra `20261130-metabase-semantic-model` (deployer, paused)
-- Depth: Standard (four model files, tests, documentation)
+- Start Date: 2026-12-04T16:35:00Z
+- Current Stage: DEPLOY - handoff (PR to uat)
+- Intent: Remove `copy_task` from the Airflow audit's silver tables and semantic model; bronze keeps it.
+- Intent ID: 20261204-airflow-silver-drop-copy-task
+- Previous Intent: aidlc-docs/archive/20261203-audit-semantic-models (closed)
+- Depth: Minimal (one column, one subproject)
 
 ## Workspace State
-- Branch `audit-semantic-models` from main (ef8adbf).
-- Four subprojects with silver tables (starrocks 2, polaris 3, airflow 3, lineage 3) and lineage gold tables (2); the columns are in `aidlc-docs/knowledge/<project>/functional-design/` and the silver code.
+- Branch `airflow-silver-drop-copy-task` from main (ae01d7f).
+- Airflow subproject: silver tables `airflow_dag_run`, `airflow_task_attempt`, `airflow_audit_log` (`notebooks/common/airflow_audit.py`, `notebooks/workload/airflow/silver/silver_processing.py`); model `semantic_models/airflow/airflow.yml`.
 
 ## Stage Progress
 ### INCEPTION PHASE
 - [x] Workspace Detection
-- [x] Requirements Analysis — `inception/requirements/requirements.md`, approved 2026-12-03 (D1-D6 as proposed)
-- [x] Workflow Planning — `inception/plans/execution-plan.md` (Code Generation, Build and Test)
+- [x] Requirements Analysis — `inception/requirements/requirements.md` (D1-D3 recommended options, standing instruction)
+- [x] Workflow Planning — `inception/plans/execution-plan.md` (Code Generation, Build and Test, Deploy handoff)
 - [x] User Stories, Application Design, Units — SKIP
 ### CONSTRUCTION PHASE
 - [x] Functional Design, NFR, Infrastructure — SKIP
-- [x] Code Generation — `semantic_models/{starrocks,polaris,airflow,lineage}/*.yml`, `semantic_models/ossie-schema.json`, `tests/semantic_models/`, README
-- [x] Build and Test — 2026-12-03: Ossie validator (four models), 531 tests, code quality; production checks run by the user (read-only): every metric and example runs and returns rows, keys and relationships hold except data findings outside the models (StarRocks silver duplicates from two concurrent runs on 2026-12-02 11:18; Airflow log entries of deleted runs, noted in the model)
-- [x] Code Generation (TR-8) — `starrocks_remove_duplicates` workflow, `ops/ops_remove_duplicates.py`, `notebooks/common/dedup_tables.py`, tests (unit and Iceberg on Spark), README
-- [x] Build and Test (TR-8) — 540 tests, 15 Spark tests, code quality
+- [x] Code Generation — `notebooks/common/airflow_audit.py`, `notebooks/workload/airflow/silver/silver_processing.py` (`drop_retired_columns`, AR-22), `semantic_models/airflow/airflow.yml`, README, tests (incl. `tests/spark/test_airflow_retired_columns_spark.py`)
+- [x] Build and Test — 2026-12-04: 541 unit tests, 16 Spark tests, code quality, Ossie validator (`construction/build-and-test/build-and-test-summary.md`); uat/prod migration pending the hourly runs after merge
 ### DEPLOY PHASE
-- [x] Deploy handoff — PR #26 (uat), #27 (main)
-- [x] Deploy handoff (TR-8) — PR #28 (uat), #29 (main); run in prod by the user; 0 duplicate keys on 2026-12-03
-- [x] Verification — `construction/build-and-test/build-and-test-summary.md`
+- [ ] Deploy handoff — `deploy/pr_request.md`; no deploy instructions (self-migrating)
 
 ## Extension Configuration
 | Extension | Enabled | Decided At |
 |---|---|---|
 | Security Baseline | Yes | Requirements Analysis |
 | Resiliency Baseline | No (PoC) | Requirements Analysis |
-| Property-Based Testing | No (data files) | Requirements Analysis |
-
-## Intent Lifecycle
-<!-- intent-lifecycle:start -->
-```json
-{
-  "archive": "aidlc-docs/archive/20261203-audit-semantic-models",
-  "current_stage": "DEPLOY - closure",
-  "intent_id": "20261203-audit-semantic-models",
-  "name": "Audit Semantic Models",
-  "previous_intent": "aidlc-docs/archive/20261203-observability-product-docs",
-  "status": "CLOSED",
-  "summary": "aidlc-docs/archive/20261203-audit-semantic-models/intent-summary.md"
-}
-```
-<!-- intent-lifecycle:end -->
+| Property-Based Testing | No (column removal) | Requirements Analysis |

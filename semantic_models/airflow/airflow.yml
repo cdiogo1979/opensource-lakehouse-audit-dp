@@ -18,8 +18,8 @@ ai_context:
     run's state can still change. Count task tries with attempted = true (try 0 rows are tasks that never ran, such
     as upstream_failed). Filter on event_date for time ranges: the day the run was due, or the try's first known
     time. Other audit sources: a Spark job's lineage run names its Airflow task (audit_lineage lineage_run.root_dag_id,
-    root_task_id with started_at inside the try's start_date and end_date); bronze and silver rows of every product
-    carry copy_task = '<dag_id>.<task_id>'.
+    root_task_id with started_at inside the try's start_date and end_date); silver rows of the other audit sources
+    carry copy_task = '<dag_id>.<task_id>' of the task that loaded them, which is a row of airflow_task_attempt.
   examples:
   - |-
     Which runs failed in the last day?
@@ -347,17 +347,6 @@ datasets:
     display_name: Loaded at
     description: When the row was last written to this table (UTC).
     datatype: DateTime
-    dimension:
-      is_time: false
-    extended_metadata:
-      hidden: true
-  - name: copy_task
-    expression:
-      sql: copy_task
-    display_name: Copy task
-    description: >-
-      The writer of the bronze row: the Airflow task `<dag_id>.<task_id>`, or `jupyter.<notebook>`.
-    datatype: String
     dimension:
       is_time: false
     extended_metadata:
@@ -746,17 +735,6 @@ datasets:
       is_time: false
     extended_metadata:
       hidden: true
-  - name: copy_task
-    expression:
-      sql: copy_task
-    display_name: Copy task
-    description: >-
-      The writer of the bronze row: the Airflow task `<dag_id>.<task_id>`, or `jupyter.<notebook>`.
-    datatype: String
-    dimension:
-      is_time: false
-    extended_metadata:
-      hidden: true
   metrics:
   - name: task_tries
     expression:
@@ -999,17 +977,6 @@ datasets:
     display_name: Loaded at
     description: When the row was last written to this table (UTC).
     datatype: DateTime
-    dimension:
-      is_time: false
-    extended_metadata:
-      hidden: true
-  - name: copy_task
-    expression:
-      sql: copy_task
-    display_name: Copy task
-    description: >-
-      The writer of the bronze row: the Airflow task `<dag_id>.<task_id>`, or `jupyter.<notebook>`.
-    datatype: String
     dimension:
       is_time: false
     extended_metadata:
