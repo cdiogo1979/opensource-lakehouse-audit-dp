@@ -55,7 +55,7 @@ One `availableNow` stream per **source**, with checkpoint `<checkpoint_path>/air
    - **Runs and attempts:** `MERGE INTO t USING s ON <natural key> WHEN MATCHED AND (t.updated_at IS NULL OR s.updated_at > t.updated_at) THEN UPDATE SET <every column except the key, event_date and first_copied_at> WHEN NOT MATCHED THEN INSERT *`.
    - **Audit log:** insert-only on `log_id`.
 
-The first run creates the silver tables, partitioned by `event_date`, format v2. One source's failure doesn't stop the others, and the run fails at the end.
+The first run creates the silver tables, partitioned by `event_date`, format v2. Before merging, each run drops any retired column (`RETIRED_SILVER_COLUMNS`) that an existing table still has (AR-22). One source's failure doesn't stop the others, and the run fails at the end.
 
 ## F5 Gold (C5 `materialized_views/airflow/`, refreshed hourly from 00:45)
 All four are partitioned by `event_date` and read only silver.
@@ -118,6 +118,7 @@ All four are partitioned by `event_date` and read only silver.
 | AR-19 | Gold views read only silver, never expose `conf` values, `extra`, `command` or hostnames; `mv_airflow_failed_run` shows argument names only | FR-4.4, SECURITY |
 | AR-20 | Gold files follow the platform rules: `CREATE MATERIALIZED VIEW ${mv_database}.<name>`, a `COMMENT` without `;`, `PARTITION BY event_date`, `REFRESH ASYNC START('2026-12-01 00:45:00') EVERY (INTERVAL 1 HOUR)`, only `${mv_database}`, `${catalog}`, `${namespace}` | Platform MV rules |
 | AR-21 | Enrichment never raises on content: unknown values give null derived fields | NFR (as Polaris) |
+| AR-22 | Silver has no `copy_task`: in this source it would only name the `airflow_audit` loader, whose runs are already rows of the source. Bronze keeps it. Each silver run drops a retired silver column (`RETIRED_SILVER_COLUMNS`) from an existing table with `ALTER TABLE ... DROP COLUMN` before merging, so code and table change in the same run. This reads only the schema and changes only metadata | Intent `20261204-airflow-silver-drop-copy-task` |
 
 # Entities
 
@@ -143,7 +144,7 @@ All four are partitioned by `event_date` and read only silver.
 | clear_number | INT | view |
 | backfill_id | BIGINT | view |
 | event_date | DATE | AR-14 (write-once) |
-| payload, first_copied_at, loaded_at, copy_task | STRING, TIMESTAMP, TIMESTAMP, STRING | copy metadata (`first_copied_at` write-once) |
+| payload, first_copied_at, loaded_at | STRING, TIMESTAMP, TIMESTAMP | copy metadata (`first_copied_at` write-once; no `copy_task`, AR-22) |
 
 ## Silver `airflow_task_attempt` (key `dag_id, run_id, task_id, map_index, try_number`; upsert)
 | Column | Type | From |
@@ -160,7 +161,7 @@ All four are partitioned by `event_date` and read only silver.
 | operator, custom_operator_name, task_display_name, pool, queue, hostname, executor, retry_reason | STRING | view |
 | priority_weight | INT | view |
 | event_date | DATE | AR-14 (write-once) |
-| payload, first_copied_at, loaded_at, copy_task | | copy metadata |
+| payload, first_copied_at, loaded_at | | copy metadata |
 
 ## Silver `airflow_audit_log` (key `log_id`; insert-only)
 | Column | Type | From |
@@ -178,7 +179,7 @@ All four are partitioned by `event_date` and read only silver.
 | actor_type | STRING | AR-8 |
 | command | STRING | AR-13 |
 | extra | STRING | AR-13 (redacted) |
-| payload, first_copied_at, loaded_at, copy_task | | copy metadata |
+| payload, first_copied_at, loaded_at | | copy metadata |
 
 ## Gold
 `mv_airflow_run_day`, `mv_airflow_task_failure_day`, `mv_airflow_user_action_day`, `mv_airflow_failed_run` (F5).
