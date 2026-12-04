@@ -1,0 +1,1032 @@
+# yaml-language-server: $schema=../ossie-schema.json
+# Airflow job audit: every DAG run, task try and audit log entry of the platform's Airflow, as an Apache Ossie
+# 0.3.0.dev0 document (core spec only). Owners and developers of the audit product (and an AI agent acting for
+# them) query these silver tables; analysts see only the production views mv_airflow_*.
+# Sources name production (lakehouse.audit_lh); the platform rewrites that prefix per environment, in dataset
+# sources and in the example SQL. Columns with raw content (conf, command, extra, payload) are left out on
+# purpose; conf_argument_names keeps only the argument names.
+version: "0.3.0.dev0"
+name: audit_airflow
+description: >-
+  How the pipelines ran: every Airflow DAG run and task try of every data product's workflows (state, duration,
+  queue time and delay, who or what triggered it, retries and failures), and Airflow's audit log of task state changes,
+  CLI commands and UI or API actions. Loaded every hour; Airflow keeps its rows, so the history is complete.
+ai_context:
+  instructions: >-
+    StarRocks SQL. DAG IDs are <product>-main-<workflow> (prod) or <product>-uat-<workflow> (uat); data_product,
+    environment and workflow are parsed from them. Runs and tries are kept at their latest version, so a running
+    run's state can still change. Count task tries with attempted = true (try 0 rows are tasks that never ran, such
+    as upstream_failed). Filter on event_date for time ranges: the day the run was due, or the try's first known
+    time. Other audit sources: a Spark job's lineage run names its Airflow task (audit_lineage lineage_run.root_dag_id,
+    root_task_id with started_at inside the try's start_date and end_date); silver rows of the other audit sources
+    carry copy_task = '<dag_id>.<task_id>' of the task that loaded them, which is a row of airflow_task_attempt.
+  examples:
+  - |-
+    Which runs failed in the last day?
+    SELECT dag_id, run_id, state, run_after, duration_seconds FROM lakehouse.audit_lh.airflow_dag_run
+    WHERE failed AND event_date >= current_date() - INTERVAL 1 DAY ORDER BY run_after DESC
+  - |-
+    Which task tries failed in the last day?
+    SELECT dag_id, task_id, try_number, state, duration_seconds FROM lakehouse.audit_lh.airflow_task_attempt
+    WHERE failed AND event_date >= current_date() - INTERVAL 1 DAY ORDER BY start_date DESC
+  - |-
+    What is the success rate and average run time per data product and workflow in the last 30 days?
+    SELECT data_product, environment, workflow, count(*) AS runs,
+           sum(CASE WHEN state = 'success' THEN 1 ELSE 0 END) / nullif(sum(CASE WHEN state IN ('success', 'failed') THEN 1 ELSE 0 END), 0) AS success_rate,
+           avg(duration_seconds) AS average_run_seconds
+    FROM lakehouse.audit_lh.airflow_dag_run
+    WHERE event_date >= current_date() - INTERVAL 30 DAY
+    GROUP BY data_product, environment, workflow ORDER BY data_product, environment, workflow
+  - |-
+    Which tasks were retried most in the last 30 days?
+    SELECT dag_id, task_id, sum(CASE WHEN attempted AND retried THEN 1 ELSE 0 END) AS retried_tries,
+           sum(CASE WHEN attempted THEN 1 ELSE 0 END) AS tries
+    FROM lakehouse.audit_lh.airflow_task_attempt
+    WHERE event_date >= current_date() - INTERVAL 30 DAY
+    GROUP BY dag_id, task_id HAVING retried_tries > 0 ORDER BY retried_tries DESC LIMIT 20
+  - |-
+    How late do scheduled runs start, per DAG, in the last 7 days?
+    SELECT dag_id, count(*) AS runs, avg(delay_seconds) AS average_delay_seconds, max(delay_seconds) AS max_delay_seconds
+    FROM lakehouse.audit_lh.airflow_dag_run
+    WHERE run_type = 'scheduled' AND event_date >= current_date() - INTERVAL 7 DAY
+    GROUP BY dag_id ORDER BY average_delay_seconds DESC
+  - |-
+    Who triggered runs by hand in the last 7 days, and which failed?
+    SELECT r.triggering_user, r.dag_id, r.run_id, r.state, r.start_date, f.failed_tasks
+    FROM lakehouse.audit_lh.airflow_dag_run r
+    LEFT JOIN (SELECT dag_id, run_id, count(*) AS failed_tasks FROM lakehouse.audit_lh.airflow_task_attempt
+               WHERE attempted AND failed GROUP BY dag_id, run_id) f ON f.dag_id = r.dag_id AND f.run_id = r.run_id
+    WHERE r.run_type = 'manual' AND r.event_date >= current_date() - INTERVAL 7 DAY
+    ORDER BY r.start_date DESC
+
+datasets:
+
+- name: airflow_dag_run
+  source: lakehouse.audit_lh.airflow_dag_run
+  primary_key: [dag_run_id]
+  unique_keys:
+  - [dag_id, run_id]
+  description: >-
+    One row per Airflow DAG run at its latest version: the DAG and workflow, how and by whom it was triggered, its
+    state, times, duration, queue time and start delay, and the names of the arguments it was triggered with.
+  ai_context:
+    instructions: Fact table, one row per DAG run. failed is state = 'failed'.
+    synonyms: [runs, DAG runs, pipeline runs, workflow runs]
+  fields:
+  - name: dag_run_id
+    expression:
+      sql: dag_run_id
+    display_name: Run ID (number)
+    description: Airflow's numeric ID of the run.
+    datatype: Integer
+    dimension: {}
+  - name: dag_id
+    expression:
+      sql: dag_id
+    display_name: DAG
+    description: 'The DAG ID: <product>-main|uat-<workflow>.'
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: [dag, pipeline]
+  - name: run_id
+    expression:
+      sql: run_id
+    display_name: Run
+    description: Airflow's run ID, such as scheduled__2026-12-03T10:00:00+00:00 or manual__...
+    datatype: String
+    dimension: {}
+  - name: data_product
+    expression:
+      sql: data_product
+    display_name: Data product
+    description: >-
+      The data product that owns the DAG. Parsed from the DAG ID <product>-main|uat-<workflow>; empty for DAG IDs
+      outside that pattern.
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: &id001 [product]
+  - name: environment
+    expression:
+      sql: environment
+    display_name: Environment
+    description: >-
+      prod (main bundle) or uat. Parsed from the DAG ID <product>-main|uat-<workflow>; empty for DAG IDs outside
+      that pattern.
+    datatype: String
+    dimension: {}
+  - name: workflow
+    expression:
+      sql: workflow
+    display_name: Workflow
+    description: >-
+      The workflow name in the product repository. Parsed from the DAG ID <product>-main|uat-<workflow>; empty for
+      DAG IDs outside that pattern.
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: &id002 [pipeline, job]
+  - name: run_type
+    expression:
+      sql: run_type
+    display_name: Run type
+    description: How the run was created.
+    datatype: String
+    dimension: {}
+    ai_context:
+      instructions: 'run_type codes: scheduled, manual, asset_triggered, backfill.'
+  - name: triggered_by
+    expression:
+      sql: triggered_by
+    display_name: Triggered by
+    description: 'What triggered the run: timetable, ui, rest_api, cli, asset, test, operator.'
+    datatype: String
+    dimension: {}
+  - name: triggering_user
+    expression:
+      sql: triggering_user
+    display_name: Triggering user
+    description: The user who triggered a manual run.
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: [who, user]
+  - name: actor_type
+    expression:
+      sql: actor_type
+    display_name: Actor type
+    description: What kind of actor triggered the run.
+    datatype: String
+    dimension: {}
+    ai_context:
+      instructions: >-
+        actor_type codes: scheduler (scheduled or asset-triggered runs), person (a human user), product_writer (a
+        data product's writer), platform_service (platform automation), unknown.
+  - name: state
+    expression:
+      sql: state
+    display_name: State
+    description: The run's state.
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: [status, outcome]
+      instructions: 'state codes: queued, running, success, failed.'
+  - name: failed
+    expression:
+      sql: failed
+    display_name: Failed
+    description: True when the run failed.
+    datatype: Boolean
+    dimension: {}
+  - name: queued_at
+    expression:
+      sql: queued_at
+    display_name: Queued at
+    description: When the run was queued (UTC).
+    datatype: DateTime
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: start_date
+    expression:
+      sql: start_date
+    display_name: Started at
+    description: When the run started (UTC).
+    datatype: DateTime
+    dimension: {}
+    ai_context:
+      synonyms: [start time]
+  - name: end_date
+    expression:
+      sql: end_date
+    display_name: Ended at
+    description: When the run ended (UTC).
+    datatype: DateTime
+    dimension: {}
+    ai_context:
+      synonyms: [end time]
+  - name: logical_date
+    expression:
+      sql: logical_date
+    display_name: Logical date
+    description: Airflow's logical date of the run (UTC).
+    datatype: DateTime
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: run_after
+    expression:
+      sql: run_after
+    display_name: Due at
+    description: When the run was due to start (UTC).
+    datatype: DateTime
+    dimension: {}
+    ai_context:
+      synonyms: [scheduled time]
+  - name: data_interval_start
+    expression:
+      sql: data_interval_start
+    display_name: Data interval start
+    description: Start of the run's data interval (UTC).
+    datatype: DateTime
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: data_interval_end
+    expression:
+      sql: data_interval_end
+    display_name: Data interval end
+    description: End of the run's data interval (UTC).
+    datatype: DateTime
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: created_at
+    expression:
+      sql: created_at
+    display_name: Created at
+    description: When Airflow created the run (UTC).
+    datatype: DateTime
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: updated_at
+    expression:
+      sql: updated_at
+    display_name: Updated at
+    description: When the run last changed (UTC).
+    datatype: DateTime
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: duration_seconds
+    expression:
+      sql: duration_seconds
+    display_name: Duration (s)
+    description: Run time from start to end in seconds.
+    datatype: Float
+    ai_context:
+      synonyms: [runtime]
+    extended_metadata:
+      default_aggregation: avg
+  - name: queue_seconds
+    expression:
+      sql: queue_seconds
+    display_name: Queue time (s)
+    description: Seconds from queued to started.
+    datatype: Float
+    extended_metadata:
+      default_aggregation: avg
+  - name: delay_seconds
+    expression:
+      sql: delay_seconds
+    display_name: Start delay (s)
+    description: Seconds from due to started.
+    datatype: Float
+    ai_context:
+      synonyms: [lateness, delay]
+    extended_metadata:
+      default_aggregation: avg
+  - name: conf_argument_names
+    expression:
+      sql: conf_argument_names
+    display_name: Argument names
+    description: Names of the run's arguments as task.argument (array); never the values.
+    datatype: Opaque
+    dimension: {}
+  - name: bundle_version
+    expression:
+      sql: bundle_version
+    display_name: Bundle version
+    description: Git commit of the DAG bundle the run used.
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: clear_number
+    expression:
+      sql: clear_number
+    display_name: Times cleared
+    description: How often the run was cleared and re-run.
+    datatype: Integer
+    extended_metadata:
+      default_aggregation: max
+  - name: backfill_id
+    expression:
+      sql: backfill_id
+    display_name: Backfill
+    description: The backfill the run belongs to.
+    datatype: Integer
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: event_date
+    expression:
+      sql: event_date
+    display_name: Run date
+    description: Day the run was due (UTC); the table's partition.
+    datatype: Date
+    dimension: {}
+    ai_context:
+      synonyms: [day, date]
+  - name: first_copied_at
+    expression:
+      sql: first_copied_at
+    display_name: First copied at
+    description: When the bronze task first copied the source row (UTC).
+    datatype: DateTime
+    dimension:
+      is_time: false
+    extended_metadata:
+      hidden: true
+  - name: loaded_at
+    expression:
+      sql: loaded_at
+    display_name: Loaded at
+    description: When the row was last written to this table (UTC).
+    datatype: DateTime
+    dimension:
+      is_time: false
+    extended_metadata:
+      hidden: true
+  metrics:
+  - name: runs
+    expression:
+      sql: COUNT(*)
+    display_name: Runs
+    description: DAG runs.
+    datatype: Integer
+    ai_context:
+      synonyms: [run count, executions]
+    extended_metadata:
+      group_labels: [Runs]
+  - name: failed_runs
+    expression:
+      sql: COUNT(CASE WHEN failed THEN 1 END)
+    display_name: Failed runs
+    description: DAG runs that failed.
+    datatype: Integer
+    ai_context:
+      synonyms: [failures]
+    extended_metadata:
+      group_labels: [Runs]
+      desired_direction: lower_is_better
+  - name: run_success_rate
+    expression:
+      sql: >-
+        COUNT(CASE WHEN state = 'success' THEN 1 END) / NULLIF(COUNT(CASE WHEN state IN ('success', 'failed') THEN
+        1 END), 0)
+    display_name: Run success rate
+    description: Share of finished runs that succeeded (0 to 1).
+    datatype: Float
+    ai_context:
+      synonyms: [success rate, reliability]
+    extended_metadata:
+      group_labels: [Runs]
+      desired_direction: higher_is_better
+  - name: average_run_seconds
+    expression:
+      sql: AVG(duration_seconds)
+    display_name: Average run time (s)
+    description: Average run time in seconds.
+    datatype: Float
+    extended_metadata:
+      group_labels: [Runs]
+      desired_direction: lower_is_better
+  - name: max_run_seconds
+    expression:
+      sql: MAX(duration_seconds)
+    display_name: Longest run time (s)
+    description: Longest run time in seconds.
+    datatype: Float
+    extended_metadata:
+      group_labels: [Runs]
+  - name: average_queue_seconds
+    expression:
+      sql: AVG(queue_seconds)
+    display_name: Average queue time (s)
+    description: Average seconds runs waited in the queue.
+    datatype: Float
+    extended_metadata:
+      group_labels: [Runs]
+      desired_direction: lower_is_better
+  - name: average_delay_seconds
+    expression:
+      sql: AVG(delay_seconds)
+    display_name: Average start delay (s)
+    description: Average seconds runs started after they were due.
+    datatype: Float
+    ai_context:
+      synonyms: [average lateness]
+    extended_metadata:
+      group_labels: [Runs]
+      desired_direction: lower_is_better
+  - name: manual_runs
+    expression:
+      sql: COUNT(CASE WHEN run_type = 'manual' THEN 1 END)
+    display_name: Manual runs
+    description: Runs triggered by hand.
+    datatype: Integer
+    extended_metadata:
+      group_labels: [Runs]
+
+- name: airflow_task_attempt
+  source: lakehouse.audit_lh.airflow_task_attempt
+  primary_key: [dag_id, run_id, task_id, map_index, try_number]
+  description: >-
+    One row per Airflow task try (current tries and earlier ones) at its latest version: the task, its state, whether
+    it ran, failed or was retried, its times and duration, and where it ran.
+  ai_context:
+    instructions: >-
+      Fact table, one row per task try. attempted = false rows are tasks that never ran (try 0, such as upstream_failed);
+      leave them out when counting tries. retried means the try failed and another try followed.
+    synonyms: [task tries, task attempts, task runs, task instances]
+  fields:
+  - name: dag_id
+    expression:
+      sql: dag_id
+    display_name: DAG
+    description: 'The DAG ID: <product>-main|uat-<workflow>.'
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: [dag, pipeline]
+  - name: run_id
+    expression:
+      sql: run_id
+    display_name: Run
+    description: Airflow's run ID.
+    datatype: String
+    dimension: {}
+  - name: task_id
+    expression:
+      sql: task_id
+    display_name: Task
+    description: The task ID, such as tpch_orders_load.
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: [task, step]
+  - name: map_index
+    expression:
+      sql: map_index
+    display_name: Map index
+    description: Index of a mapped task's instance; -1 when not mapped.
+    datatype: Integer
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: try_number
+    expression:
+      sql: try_number
+    display_name: Try
+    description: The try number (1 for the first try; 0 for a task that never ran).
+    datatype: Integer
+    dimension: {}
+    ai_context:
+      synonyms: [attempt]
+  - name: max_tries
+    expression:
+      sql: max_tries
+    display_name: Max tries
+    description: Retries allowed for the task.
+    datatype: Integer
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: task_instance_id
+    expression:
+      sql: task_instance_id
+    display_name: Task instance ID
+    description: Airflow's ID of the task instance.
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: source
+    expression:
+      sql: source
+    display_name: Source
+    description: current (Airflow's task instance) or history (an earlier try).
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: data_product
+    expression:
+      sql: data_product
+    display_name: Data product
+    description: >-
+      The data product that owns the DAG. Parsed from the DAG ID <product>-main|uat-<workflow>; empty for DAG IDs
+      outside that pattern.
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: *id001
+  - name: environment
+    expression:
+      sql: environment
+    display_name: Environment
+    description: >-
+      prod (main bundle) or uat. Parsed from the DAG ID <product>-main|uat-<workflow>; empty for DAG IDs outside
+      that pattern.
+    datatype: String
+    dimension: {}
+  - name: workflow
+    expression:
+      sql: workflow
+    display_name: Workflow
+    description: >-
+      The workflow name in the product repository. Parsed from the DAG ID <product>-main|uat-<workflow>; empty for
+      DAG IDs outside that pattern.
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: *id002
+  - name: state
+    expression:
+      sql: state
+    display_name: State
+    description: The try's state.
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: [status, outcome]
+      instructions: >-
+        state codes: success, failed, up_for_retry, upstream_failed, skipped, running, queued, scheduled, removed,
+        restarting.
+  - name: attempted
+    expression:
+      sql: attempted
+    display_name: Ran
+    description: True when the task actually ran (try 1 or later).
+    datatype: Boolean
+    dimension: {}
+  - name: failed
+    expression:
+      sql: failed
+    display_name: Failed
+    description: True when the try failed.
+    datatype: Boolean
+    dimension: {}
+  - name: retried
+    expression:
+      sql: retried
+    display_name: Retried
+    description: True when the try failed and another try followed.
+    datatype: Boolean
+    dimension: {}
+  - name: start_date
+    expression:
+      sql: start_date
+    display_name: Started at
+    description: When the try started (UTC).
+    datatype: DateTime
+    dimension: {}
+  - name: end_date
+    expression:
+      sql: end_date
+    display_name: Ended at
+    description: When the try ended (UTC).
+    datatype: DateTime
+    dimension: {}
+  - name: queued_dttm
+    expression:
+      sql: queued_dttm
+    display_name: Queued at
+    description: When the try was queued (UTC).
+    datatype: DateTime
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: scheduled_dttm
+    expression:
+      sql: scheduled_dttm
+    display_name: Scheduled at
+    description: When the try was scheduled (UTC).
+    datatype: DateTime
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: updated_at
+    expression:
+      sql: updated_at
+    display_name: Updated at
+    description: When the try last changed (UTC).
+    datatype: DateTime
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: duration_seconds
+    expression:
+      sql: duration_seconds
+    display_name: Duration (s)
+    description: Run time of the try in seconds.
+    datatype: Float
+    ai_context:
+      synonyms: [runtime]
+    extended_metadata:
+      default_aggregation: avg
+  - name: operator
+    expression:
+      sql: operator
+    display_name: Operator
+    description: The Airflow operator class.
+    datatype: String
+    dimension: {}
+  - name: custom_operator_name
+    expression:
+      sql: custom_operator_name
+    display_name: Operator name
+    description: The operator's display name.
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: task_display_name
+    expression:
+      sql: task_display_name
+    display_name: Task display name
+    description: The task's display name.
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: pool
+    expression:
+      sql: pool
+    display_name: Pool
+    description: The Airflow pool the try used.
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: queue
+    expression:
+      sql: queue
+    display_name: Queue
+    description: The executor queue.
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: priority_weight
+    expression:
+      sql: priority_weight
+    display_name: Priority weight
+    description: The task's priority weight.
+    datatype: Integer
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: hostname
+    expression:
+      sql: hostname
+    display_name: Host
+    description: The worker host that ran the try.
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: executor
+    expression:
+      sql: executor
+    display_name: Executor
+    description: The executor that ran the try.
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: retry_reason
+    expression:
+      sql: retry_reason
+    display_name: Retry reason
+    description: Why the try was retried, when Airflow records it.
+    datatype: String
+    dimension: {}
+  - name: event_date
+    expression:
+      sql: event_date
+    display_name: Try date
+    description: Day of the try's first known time (UTC); the table's partition.
+    datatype: Date
+    dimension: {}
+    ai_context:
+      synonyms: [day, date]
+  - name: first_copied_at
+    expression:
+      sql: first_copied_at
+    display_name: First copied at
+    description: When the bronze task first copied the source row (UTC).
+    datatype: DateTime
+    dimension:
+      is_time: false
+    extended_metadata:
+      hidden: true
+  - name: loaded_at
+    expression:
+      sql: loaded_at
+    display_name: Loaded at
+    description: When the row was last written to this table (UTC).
+    datatype: DateTime
+    dimension:
+      is_time: false
+    extended_metadata:
+      hidden: true
+  metrics:
+  - name: task_tries
+    expression:
+      sql: COUNT(CASE WHEN attempted THEN 1 END)
+    display_name: Task tries
+    description: Task tries that ran.
+    datatype: Integer
+    ai_context:
+      synonyms: [attempts, task runs]
+    extended_metadata:
+      group_labels: [Tasks]
+  - name: failed_tries
+    expression:
+      sql: COUNT(CASE WHEN attempted AND failed THEN 1 END)
+    display_name: Failed tries
+    description: Task tries that failed.
+    datatype: Integer
+    ai_context:
+      synonyms: [task failures]
+    extended_metadata:
+      group_labels: [Tasks]
+      desired_direction: lower_is_better
+  - name: retried_tries
+    expression:
+      sql: COUNT(CASE WHEN attempted AND retried THEN 1 END)
+    display_name: Retried tries
+    description: Failed task tries followed by another try.
+    datatype: Integer
+    ai_context:
+      synonyms: [retries]
+    extended_metadata:
+      group_labels: [Tasks]
+      desired_direction: lower_is_better
+  - name: upstream_failed_tasks
+    expression:
+      sql: COUNT(CASE WHEN NOT attempted AND state = 'upstream_failed' THEN 1 END)
+    display_name: Tasks not run (upstream failed)
+    description: Tasks skipped because a task they depend on failed.
+    datatype: Integer
+    extended_metadata:
+      group_labels: [Tasks]
+      desired_direction: lower_is_better
+  - name: average_try_seconds
+    expression:
+      sql: AVG(CASE WHEN attempted THEN duration_seconds END)
+    display_name: Average task time (s)
+    description: Average run time of a task try in seconds.
+    datatype: Float
+    extended_metadata:
+      group_labels: [Tasks]
+      desired_direction: lower_is_better
+  - name: task_seconds
+    expression:
+      sql: SUM(CASE WHEN attempted THEN duration_seconds END)
+    display_name: Task time (s)
+    description: Total run time of task tries in seconds.
+    datatype: Float
+    ai_context:
+      synonyms: [compute time]
+    extended_metadata:
+      group_labels: [Tasks]
+
+- name: airflow_audit_log
+  source: lakehouse.audit_lh.airflow_audit_log
+  primary_key: [log_id]
+  description: >-
+    One row per entry of Airflow's audit log: task state changes, CLI commands, and UI or API actions, with the
+    DAG, run and task they concern and the actor.
+  ai_context:
+    instructions: >-
+      Fact table, one row per audit log entry. dag_id, run_id and task_id are empty for entries not about a run.
+      Airflow keeps log entries of runs it later deleted, so a few entries have no matching airflow_dag_run row
+      (use a LEFT JOIN). Command lines and extra details are not modelled.
+    synonyms: [Airflow audit log, user actions, Airflow log]
+  fields:
+  - name: log_id
+    expression:
+      sql: log_id
+    display_name: Log entry
+    description: Airflow's ID of the entry.
+    datatype: Integer
+    dimension: {}
+  - name: event_time
+    expression:
+      sql: event_time
+    display_name: Event time
+    description: When the entry was recorded (UTC).
+    datatype: DateTime
+    dimension: {}
+  - name: event_date
+    expression:
+      sql: event_date
+    display_name: Event date
+    description: Day of the entry (UTC); the table's partition.
+    datatype: Date
+    dimension: {}
+    ai_context:
+      synonyms: [day, date]
+  - name: event
+    expression:
+      sql: event
+    display_name: Event
+    description: Airflow's event name, such as trigger_dag_run, clear, cli_dags_trigger, failed, running.
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: [action]
+  - name: event_category
+    expression:
+      sql: event_category
+    display_name: Event category
+    description: Kind of entry.
+    datatype: String
+    dimension: {}
+    ai_context:
+      instructions: >-
+        event_category codes: task_state (a task changed state), cli (an airflow CLI command), user_action (a UI
+        or REST API action).
+  - name: dag_id
+    expression:
+      sql: dag_id
+    display_name: DAG
+    description: The DAG the entry concerns.
+    datatype: String
+    dimension: {}
+  - name: run_id
+    expression:
+      sql: run_id
+    display_name: Run
+    description: The run the entry concerns.
+    datatype: String
+    dimension: {}
+  - name: task_id
+    expression:
+      sql: task_id
+    display_name: Task
+    description: The task the entry concerns.
+    datatype: String
+    dimension: {}
+  - name: map_index
+    expression:
+      sql: map_index
+    display_name: Map index
+    description: Mapped task index.
+    datatype: Integer
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: try_number
+    expression:
+      sql: try_number
+    display_name: Try
+    description: Try number the entry concerns.
+    datatype: Integer
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: logical_date
+    expression:
+      sql: logical_date
+    display_name: Logical date
+    description: Logical date of the run concerned (UTC).
+    datatype: DateTime
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: data_product
+    expression:
+      sql: data_product
+    display_name: Data product
+    description: >-
+      The data product that owns the DAG. Parsed from the DAG ID <product>-main|uat-<workflow>; empty for DAG IDs
+      outside that pattern.
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: *id001
+  - name: environment
+    expression:
+      sql: environment
+    display_name: Environment
+    description: >-
+      prod (main bundle) or uat. Parsed from the DAG ID <product>-main|uat-<workflow>; empty for DAG IDs outside
+      that pattern.
+    datatype: String
+    dimension: {}
+  - name: workflow
+    expression:
+      sql: workflow
+    display_name: Workflow
+    description: >-
+      The workflow name in the product repository. Parsed from the DAG ID <product>-main|uat-<workflow>; empty for
+      DAG IDs outside that pattern.
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: *id002
+  - name: actor
+    expression:
+      sql: actor
+    display_name: Actor
+    description: The user or service that acted.
+    datatype: String
+    dimension: {}
+    ai_context:
+      synonyms: [who, user]
+  - name: actor_display_name
+    expression:
+      sql: actor_display_name
+    display_name: Actor name
+    description: Display name of the actor.
+    datatype: String
+    dimension: {}
+    extended_metadata:
+      group_labels: [Details]
+  - name: actor_type
+    expression:
+      sql: actor_type
+    display_name: Actor type
+    description: What kind of actor acted.
+    datatype: String
+    dimension: {}
+    ai_context:
+      instructions: >-
+        actor_type codes: scheduler (scheduled or asset-triggered runs), person (a human user), product_writer (a
+        data product's writer), platform_service (platform automation), unknown.
+  - name: first_copied_at
+    expression:
+      sql: first_copied_at
+    display_name: First copied at
+    description: When the bronze task first copied the source row (UTC).
+    datatype: DateTime
+    dimension:
+      is_time: false
+    extended_metadata:
+      hidden: true
+  - name: loaded_at
+    expression:
+      sql: loaded_at
+    display_name: Loaded at
+    description: When the row was last written to this table (UTC).
+    datatype: DateTime
+    dimension:
+      is_time: false
+    extended_metadata:
+      hidden: true
+  metrics:
+  - name: log_entries
+    expression:
+      sql: COUNT(*)
+    display_name: Log entries
+    description: Audit log entries.
+    datatype: Integer
+    extended_metadata:
+      group_labels: [Audit log]
+  - name: user_actions
+    expression:
+      sql: COUNT(CASE WHEN event_category = 'user_action' THEN 1 END)
+    display_name: User actions
+    description: UI and REST API actions.
+    datatype: Integer
+    ai_context:
+      synonyms: [UI actions, API actions]
+    extended_metadata:
+      group_labels: [Audit log]
+  - name: cli_commands
+    expression:
+      sql: COUNT(CASE WHEN event_category = 'cli' THEN 1 END)
+    display_name: CLI commands
+    description: Airflow CLI commands.
+    datatype: Integer
+    extended_metadata:
+      group_labels: [Audit log]
+  - name: acting_users
+    expression:
+      sql: COUNT(DISTINCT CASE WHEN event_category IN ('cli', 'user_action') THEN actor END)
+    display_name: Acting users
+    description: Distinct actors with CLI or UI/API actions.
+    datatype: Integer
+    extended_metadata:
+      group_labels: [Audit log]
+
+relationships:
+- name: task_attempt_run
+  from: airflow_task_attempt
+  to: airflow_dag_run
+  from_columns: [dag_id, run_id]
+  to_columns: [dag_id, run_id]
+  cardinality: ManyToOne
+- name: audit_log_run
+  from: airflow_audit_log
+  to: airflow_dag_run
+  from_columns: [dag_id, run_id]
+  to_columns: [dag_id, run_id]
+  cardinality: ManyToOne
