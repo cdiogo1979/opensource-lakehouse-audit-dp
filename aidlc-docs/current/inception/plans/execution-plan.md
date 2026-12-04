@@ -1,20 +1,27 @@
-# Execution Plan — `20261203-audit-semantic-models`
+# Execution Plan — `20261204-airflow-silver-drop-copy-task`
 
 ## Stages
-- **Execute:** Code Generation (four models, tests, README); Build and Test (Ossie validator, tests, read-only production checks).
+- **Execute:**
+  - Code Generation: schema, silver migration step, semantic model, tests, README.
+  - Build and Test: unit tests, the Spark Iceberg test of the drop, the Ossie validator, code quality.
+  - Deploy handoff: the PR text. No deploy steps, because the hourly silver run migrates the tables (D3).
 - **Skip:**
-  - User Stories: owners, developers and the agent are the only users, and the requirements already list their questions.
-  - Application Design and Units: no new component; one data file per subproject.
-  - Functional Design, NFR, Infrastructure: no new logic or infrastructure.
+  - User Stories: one column removed, with no new user flow.
+  - Application Design and Units: one existing component, `job-audit`.
+  - Functional Design: the rule change is small and is recorded directly in the canonical `job-audit.md` at closure.
+  - NFR and Infrastructure: nothing new.
 
 ## Canonical knowledge impact
 | Path | Action | Reason |
 |---|---|---|
-| `aidlc-docs/knowledge/opensource-lakehouse/application-design.md` | UPDATE | The platform contract gains `semantic_models/` (Ossie documents, deployed by the platform) |
-| `aidlc-docs/knowledge/<project>/application-design.md` (four) | UPDATE | Each subproject names its model and what it leaves out |
-| `aidlc-docs/knowledge/<project>/functional-design/*.md` | RETAIN | The tables don't change; the models follow them |
+| `aidlc-docs/knowledge/airflow/functional-design/job-audit.md` | UPDATE | The silver columns lose `copy_task`; a new rule that silver drops retired columns on its next run |
+| `aidlc-docs/knowledge/airflow/application-design.md` | RETAIN | No change at component level |
+| `aidlc-docs/knowledge/opensource-lakehouse/application-design.md` | RETAIN | `copy_task` stays the bronze convention |
+| Other subprojects' knowledge | RETAIN | Out of scope (D1) |
 
 ## Sequence
-1. Models generated from the table definitions in `notebooks/common/`, so names and types match the code; descriptions from the functional designs.
-2. Tests in `tests/semantic_models/` tie each model to those definitions.
-3. Production checks (keys, joins, metrics, examples) are run read-only by the user; anything found is fixed before the PR.
+1. `notebooks/common/airflow_audit.py`: the silver copy columns without `copy_task`, and `RETIRED_SILVER_COLUMNS`.
+2. `notebooks/workload/airflow/silver/silver_processing.py`: drop retired columns after `CREATE TABLE IF NOT EXISTS`.
+3. Tests: column lists, the merge SQL, and the drop step (present and absent; Iceberg on local Spark).
+4. `semantic_models/airflow/airflow.yml` and README.
+5. Rollout: merge to uat, where the next hourly uat run migrates and the user checks; then the promotion PR to main, where prod migrates the same way.

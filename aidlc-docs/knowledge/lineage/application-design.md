@@ -35,6 +35,7 @@ Bucket `lakehouse-lineage`, objects `<product>/<environment>/<yyyy-mm-dd UTC>/<r
 - **Gold tables, not views, for the latest lineage**, updated incrementally (user decision); the hourly views stay for daily edges and runs.
 - **A write** is an output with Spark's row count (`append_data`, `replace_data`); stream reads and `create_table` aren't writes.
 - **One stream for every environment**: each audit environment reads all products' events, so `catalog` tells production (`lakehouse`) from uat (`lakehouse_uat`).
+- **Semantic model:** `semantic_models/lineage/lineage.yml` (`audit_lineage`): the three silver tables and both gold tables; datasets and column edges joined to runs, the latest table to its last run, latest columns to their table; Spark sessions are `run_level = 'application'`; 18 metrics; `sql` left out.
 
 ## Verified
 2026-12-02: uat and production; TPC-H silver tables show their bronze table and every column from bronze (`DIRECT IDENTITY`) in both environments' gold tables. Bronze jobs built from fetched or generated rows have no upstream (follow-up).

@@ -29,7 +29,9 @@
 #
 # Replays, retries and a lost checkpoint never create duplicates or older versions. A row
 # without its key or `event_date` is skipped and counted. The first run creates the silver
-# tables, partitioned by `event_date`. If one source fails, the others still run, and the run
+# tables, partitioned by `event_date`. Before merging, each run drops any column that silver
+# no longer has (`RETIRED_SILVER_COLUMNS`: `copy_task`, which only bronze keeps) from an
+# existing table; this changes only the table's metadata. If one source fails, the others still run, and the run
 # then fails. Logs one JSON record per source and a summary.
 #
 # Requires the bronze tables (run the `airflow_deploy` workflow first). In Airflow,
@@ -65,6 +67,7 @@ from datetime import datetime, timezone
 from functools import partial
 
 from notebooks.common.airflow_audit import (
+    RETIRED_SILVER_COLUMNS,
     SILVER_COLUMNS,
     SILVER_KEY_COLUMNS,
     SOURCES,
@@ -139,6 +142,29 @@ def create_table_sql(config, table: str) -> str:
         f"CREATE TABLE IF NOT EXISTS {qualified_table(config, table)} ({ddl_columns(SILVER_COLUMNS[table])}) USING iceberg "
         f"PARTITIONED BY (event_date) LOCATION '{table_location(config, table)}' TBLPROPERTIES ('format-version'='2')"
     )
+
+
+def drop_retired_columns(spark, config, table: str) -> list:
+    """Drop the retired columns an existing silver table still has (AR-22).
+
+    Reads only the table's schema, never its data; dropping a column changes only Iceberg
+    metadata. A table without them is left alone.
+
+    Args:
+        spark: The Spark session.
+        config: The environment config.
+        table: The silver table's name, a key of ``SILVER_COLUMNS``.
+
+    Returns:
+        The names of the columns dropped, in order.
+    """
+    target = qualified_table(config, table)
+    present = set(spark.table(target).columns)
+    dropped = [name for name in RETIRED_SILVER_COLUMNS.get(table, ()) if name in present]
+    for name in dropped:
+        spark.sql(f"ALTER TABLE {target} DROP COLUMN `{name}`")  # nosec B608 - table from config, column a module constant
+        logger.info("Dropped retired column %s from %s", name, target)
+    return dropped
 
 
 def check_bronze(spark, config, source) -> None:
@@ -220,7 +246,8 @@ def process_source(spark, config, source) -> dict:
     target = targets(config, source)
     check_bronze(spark, config, source)
     spark.sql(create_table_sql(config, source.silver_table))
-    return {**target, **run_stream(spark, config, source, target["checkpoint"])}
+    dropped = drop_retired_columns(spark, config, source.silver_table)
+    return {**target, **({"dropped_columns": dropped} if dropped else {}), **run_stream(spark, config, source, target["checkpoint"])}
 
 
 def process(spark, config) -> dict:

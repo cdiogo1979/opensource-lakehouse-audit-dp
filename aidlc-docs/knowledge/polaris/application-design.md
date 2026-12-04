@@ -32,6 +32,7 @@ Three Postgres views in Polaris's database, read as `polaris_audit_reader` over 
 - **One stream for every environment** (one Polaris): prod and uat in Airflow as `srv-audit-writer`, dev in Jupyter as the user.
 - **Privacy**: full filters, properties and payloads only in silver (owners, developers); views never select them; Iceberg already sends filters sanitized and silver masks them again.
 - **Retention**: nothing deletes bronze or silver rows; Polaris keeps 30 days, so gaps longer than that can't be recovered.
+- **Semantic model:** `semantic_models/polaris/polaris.yml` (`audit_polaris`): the three silver tables with no relationships (a report's `request_id` isn't its catalog event's); calls counted on `phase = 'after'`; 18 metrics; `payload`, `properties`, `metadata` and `filter_expression` left out.
 
 ## Verified
 2026-11-30: uat (14,316 events, 198 scans, 67 commits; ids distinct) and production (15,266 events, 403 scans, 85 commits); four views active in both. Spark reports scans and commits (`srv-audit-writer`, engine `spark`); StarRocks reports scans as `service-account-srv-starrocks`.

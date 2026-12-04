@@ -32,6 +32,7 @@ Four Postgres views in Airflow's database, read as `airflow_audit_reader` over T
 - **Privacy**: `conf` and `extra` kept in silver with secret-named values `***` (and values after secret CLI flags); gold shows argument names only, never values, `extra`, commands or hosts.
 - **Tasks that never ran** (try 0) kept with `attempted = false`; gold counts them only as `upstream_failed`.
 - **One stream for every environment** (one Airflow), every product's DAGs.
+- **Semantic model:** `semantic_models/airflow/airflow.yml` (`audit_airflow`): runs (key `dag_run_id`, unique `dag_id, run_id`), task tries and the audit log, tries and log entries joined to runs on `dag_id, run_id` (log entries of runs Airflow deleted have no run); tries counted with `attempted`; 18 metrics; `conf`, `command`, `extra` and `payload` left out.
 
 ## Verified
 2026-11-30: uat (278 runs, 2492 tries, 5227 log rows; one row per key; 0 mismatches against the source; the upsert of re-pulled runs) and production (285 runs, 2579 tries, 5400 log rows; 0 mismatches, 0 missing; no visible password); four views active in both. The first gold results showed `starrocks_audit` failing nearly every hour from 2026-11-27 to 2026-11-30 (follow-up).
