@@ -67,7 +67,9 @@ def source_view(config, source: Source) -> str:
     return f"{base}.{source.view}"
 
 
-_COPY = (("payload", "STRING"), ("first_copied_at", "TIMESTAMP"), ("loaded_at", "TIMESTAMP"), ("copy_task", "STRING"))
+# Silver keeps no copy_task: it would name this product's own loader, which the Airflow
+# source already holds as runs and tries. Bronze keeps it (intent 20261204-airflow-silver-drop-copy-task).
+_COPY = (("payload", "STRING"), ("first_copied_at", "TIMESTAMP"), ("loaded_at", "TIMESTAMP"))
 _SCOPE = (("data_product", "STRING"), ("environment", "STRING"), ("workflow", "STRING"))
 RUN_COLUMNS = (
     ("dag_run_id", "BIGINT"),
@@ -163,6 +165,9 @@ SILVER_KEY_COLUMNS = {
 UPSERT_TABLES = frozenset({"airflow_dag_run", "airflow_task_attempt"})
 # Never changed by an update: the partition and the first copy time (AR-16).
 WRITE_ONCE_COLUMNS = ("event_date", "first_copied_at")
+# Columns silver no longer has: the silver run drops them from an existing table before it
+# merges (AR-22), so code and table change in the same run.
+RETIRED_SILVER_COLUMNS = {table: ("copy_task",) for table in SILVER_COLUMNS}
 
 
 # --- Bronze (AR-3 to AR-5) ------------------------------------------------------------------
@@ -429,12 +434,11 @@ def _load(payload: Any) -> dict:
     return parsed if isinstance(parsed, dict) else {}
 
 
-def _copy(data: dict, payload: Any, copied_at: Any, copy_task: Any) -> dict:
+def _copy(data: dict, payload: Any, copied_at: Any) -> dict:
     return {
         "payload": canonical_json(payload) if isinstance(payload, str) else canonical_json(data),
         "first_copied_at": copied_at,
         "loaded_at": None,
-        "copy_task": _text(copy_task),
     }
 
 
@@ -475,7 +479,7 @@ def enrich_dag_run(identifier: Any, event_time: datetime, payload: Any, copied_a
         "backfill_id": to_int(data.get("backfill_id")),
         "event_date": _first_date(times["run_after"], times["logical_date"], times["created_at"], times["updated_at"], utc_naive(event_time)),
     }
-    row.update(_copy(data, payload, copied_at, copy_task))
+    row.update(_copy(data, payload, copied_at))
     return row
 
 
@@ -505,7 +509,7 @@ def _attempt(source_name: str, id_column: str, identifier: Any, event_time: date
         "priority_weight": to_int(data.get("priority_weight")),
         "event_date": _first_date(times["scheduled_dttm"], times["queued_dttm"], times["start_date"], times["updated_at"], utc_naive(event_time)),
     }
-    row.update(_copy(data, payload, copied_at, copy_task))
+    row.update(_copy(data, payload, copied_at))
     return row
 
 
@@ -543,7 +547,7 @@ def enrich_audit_log(identifier: Any, event_time: datetime, payload: Any, copied
         "command": log_command(data.get("extra")),
         "extra": redact_extra(data.get("extra")),
     }
-    row.update(_copy(data, payload, copied_at, copy_task))
+    row.update(_copy(data, payload, copied_at))
     return row
 
 

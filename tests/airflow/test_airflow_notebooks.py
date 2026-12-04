@@ -205,6 +205,7 @@ def test_runs_and_attempts_merge_as_upserts_on_the_natural_key():
     assignments = statement.split("UPDATE SET ", 1)[1].split(" WHEN NOT MATCHED", 1)[0]
     assert "t.`state` = s.`state`" in assignments and "t.`loaded_at` = s.`loaded_at`" in assignments
     assert "`event_date`" not in assignments and "`first_copied_at`" not in assignments and "t.`dag_run_id` =" not in assignments
+    assert "copy_task" not in statement
     attempts = silver.merge_sql("c.d.airflow_task_attempt", "task_instance_updates", "airflow_task_attempt")
     assert "ON t.`dag_id` = s.`dag_id` AND t.`run_id` = s.`run_id` AND t.`task_id` = s.`task_id` AND t.`map_index` = s.`map_index` AND t.`try_number` = s.`try_number` WHEN MATCHED" in attempts
 
@@ -230,6 +231,7 @@ def test_silver_tables_and_checkpoints_per_source():
     sql = silver.create_table_sql(CONFIG, "airflow_dag_run")
     assert sql.startswith("CREATE TABLE IF NOT EXISTS lakehouse_uat.audit_lhuat.airflow_dag_run (`dag_run_id` BIGINT") and "`conf_argument_names` ARRAY<STRING>" in sql
     assert "PARTITIONED BY (event_date)" in sql and "LOCATION 's3a://bucket-audit-uat/lakehouse_uat/audit_lhuat/airflow_dag_run'" in sql
+    assert all("copy_task" not in silver.create_table_sql(CONFIG, table) for table in aa.SILVER_COLUMNS)
     with pytest.raises(ValueError, match="checkpoint_path"):
         silver.checkpoint_location(EnvironmentConfig(environment="uat", settings={**SETTINGS, "checkpoint_path": "s3a://x"}), aa.SOURCES[0])
     spark = SimpleNamespace(catalog=SimpleNamespace(tableExists=lambda name: False))
@@ -251,3 +253,16 @@ def test_silver_runs_every_source_and_fails_at_the_end(monkeypatch):
     with pytest.raises(RuntimeError, match="silver processing failed for: task_instance"):
         silver.process(spark, CONFIG)
     assert done == ["dag_run", "task_history", "audit_log"]
+
+
+def test_retired_columns_are_dropped_only_when_present():
+    statements = []
+
+    def fake_spark(columns):
+        return SimpleNamespace(table=lambda name: SimpleNamespace(columns=columns), sql=statements.append)
+
+    dropped = silver.drop_retired_columns(fake_spark(["dag_run_id", "loaded_at", "copy_task"]), CONFIG, "airflow_dag_run")
+    assert dropped == ["copy_task"]
+    assert statements == ["ALTER TABLE lakehouse_uat.audit_lhuat.airflow_dag_run DROP COLUMN `copy_task`"]
+    statements.clear()
+    assert silver.drop_retired_columns(fake_spark(["dag_run_id", "loaded_at"]), CONFIG, "airflow_dag_run") == [] and statements == []

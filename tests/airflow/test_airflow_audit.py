@@ -36,7 +36,8 @@ def test_silver_contracts_keys_and_write_once_columns():
         names = [name for name, _ in columns]
         assert len(names) == len(set(names)) and "event_date" in names
         assert set(aa.SILVER_KEY_COLUMNS[table]) <= set(names) and "event_date" not in aa.SILVER_KEY_COLUMNS[table]
-        assert names[-4:] == ["payload", "first_copied_at", "loaded_at", "copy_task"]
+        assert names[-3:] == ["payload", "first_copied_at", "loaded_at"] and "copy_task" not in names
+        assert aa.RETIRED_SILVER_COLUMNS[table] == ("copy_task",)
     assert aa.UPSERT_TABLES == {"airflow_dag_run", "airflow_task_attempt"}
     assert aa.SILVER_KEY_COLUMNS["airflow_task_attempt"] == ("dag_id", "run_id", "task_id", "map_index", "try_number")
 
@@ -194,7 +195,7 @@ def test_runs_are_enriched():
     assert (row["actor_type"], row["failed"], row["event_date"]) == ("scheduler", True, date(2026, 11, 30))
     assert row["duration_seconds"] == pytest.approx(6.270267) and row["queue_seconds"] == pytest.approx(0.151887) and row["delay_seconds"] == pytest.approx(0.251887)
     assert json.loads(row["conf"]) == {"task_args": {"load": {"api_token": "***", "days": 1}}} and row["conf_argument_names"] == ["load.api_token", "load.days"]
-    assert (row["first_copied_at"], row["loaded_at"], row["copy_task"]) == (NOW, None, "bronze_ingestion")
+    assert (row["first_copied_at"], row["loaded_at"]) == (NOW, None) and "copy_task" not in row
     assert set(row) == {name for name, _ in aa.RUN_COLUMNS}
 
 
