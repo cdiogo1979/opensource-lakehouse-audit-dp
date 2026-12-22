@@ -1,7 +1,7 @@
 CREATE MATERIALIZED VIEW ${mv_database}.mv_starrocks_login_day
 COMMENT 'StarRocks connections per day, user, actor type and client address: successful and failed logins. Empty if the audit log records no connection events.'
 PARTITION BY event_date
-REFRESH ASYNC START('2026-11-26 00:35:00') EVERY (INTERVAL 1 HOUR)
+REFRESH ASYNC START('2026-11-26 08:35:00') EVERY (INTERVAL 12 HOUR)
 AS
 SELECT
     event_date,

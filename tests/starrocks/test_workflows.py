@@ -24,7 +24,7 @@ def test_workflow_shape_and_entry_points(name):
 
 def test_the_hourly_load_pulls_bronze_then_merges_silver_before_the_views():
     workflow = load("starrocks_audit")
-    assert workflow["schedule"] == "20 * * * *"
+    assert workflow["schedule"] == "20 8,20 * * *"
     bronze_task, silver_task = workflow["tasks"]
     assert bronze_task == {"name": "starrocks_audit_event_fe_brz_load", "entrypoint": "bronze/bronze_ingestion.py", "retries": 1, "retry_delay_seconds": 300, "execution_timeout_seconds": 1800}
     assert silver_task == {

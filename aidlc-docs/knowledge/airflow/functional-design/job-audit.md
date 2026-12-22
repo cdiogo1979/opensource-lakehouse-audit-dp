@@ -57,7 +57,7 @@ One `availableNow` stream per **source**, with checkpoint `<checkpoint_path>/air
 
 The first run creates the silver tables, partitioned by `event_date`, format v2. Before merging, each run drops any retired column (`RETIRED_SILVER_COLUMNS`) that an existing table still has (AR-22). One source's failure doesn't stop the others, and the run fails at the end.
 
-## F5 Gold (C5 `materialized_views/airflow/`, refreshed hourly from 00:45)
+## F5 Gold (C5 `materialized_views/airflow/`, refreshed every 12 hours from 09:45)
 All four are partitioned by `event_date` and read only silver.
 - **`mv_airflow_run_day`:**
   - **Grain:** `event_date`, `data_product`, `environment`, `workflow`, `dag_id`, `run_type`, `actor_type`, `state`.

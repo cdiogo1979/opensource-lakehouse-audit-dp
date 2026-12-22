@@ -56,7 +56,7 @@ Title cell (purpose, inputs, effects); `## Initialization` (`# !lakehouse-instal
 Dependabot alerts cover `requirements.txt` and `requirements-dev.txt`; the shared environment and images are covered in the platform repository. Platform packages are never pinned or overridden here.
 
 ## Operational limits
-- A DAG run's tasks share one Spark container (2 CPUs, platform `LAKEHOUSE_SPARK_RUN_CPUS`): `lineage_audit` (minute 5, three tasks), `starrocks_audit` (20), `airflow_audit` (35) and `polaris_audit` (50) run their tasks one after the other, at different minutes.
+- A DAG run's tasks share one Spark container (2 CPUs, platform `LAKEHOUSE_SPARK_RUN_CPUS`): `lineage_audit` (07:05 and 19:05, three tasks), `starrocks_audit` (08:20, 20:20), `airflow_audit` (09:35, 21:35) and `polaris_audit` (10:50, 22:50) run their tasks one after the other, twice a day, one source per hour (since 2026-12-22, to bound memory on one machine; hourly before).
 - A first run after a new view file deploys no view whose silver table doesn't exist yet; the next run of any of the bundle's workflows (or `<bundle>-deploy_materialized_views`) does.
 - A scheduled first load can start before the manual deploy has created its bronze tables; its task retry (5 minutes later) then succeeds.
 - A Jupyter server has 2 GiB: one notebook with a Spark session at a time.

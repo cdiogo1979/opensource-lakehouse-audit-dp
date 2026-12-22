@@ -53,7 +53,7 @@ OpenLineage bucket (30 days)      --:05 lineage---> lineage_openlineage_event_s3
                                                                                     --> lineage_table_latest, lineage_column_latest (gold tables) + mv_lineage_*
 ```
 
-Text alternative: four platform sources (StarRocks's AuditLoader table, Polaris's events and reports, Airflow's metadata views, the OpenLineage bucket) are pulled every hour at minutes 20, 50, 35 and 5 into bronze tables, merged into silver tables, and served as StarRocks materialized views (refreshed hourly) and, for lineage, as two gold Iceberg tables.
+Text alternative: four platform sources (StarRocks's AuditLoader table, Polaris's events and reports, Airflow's metadata views, the OpenLineage bucket) are pulled twice a day, one source at a time (lineage at 07:05 and 19:05, StarRocks at 08:20 and 20:20, Airflow at 09:35 and 21:35, Polaris at 10:50 and 22:50), into bronze tables, merged into silver tables, and served as StarRocks materialized views (refreshed twice a day, after their load) and, for lineage, as two gold Iceberg tables.
 
 ### Table catalog
 
@@ -62,19 +62,19 @@ Text alternative: four platform sources (StarRocks's AuditLoader table, Polaris'
 | `starrocks` | `starrocks_audit_event_fe_brz` | bronze | AuditLoader row as pulled | in the product (source: 7 days) |
 | | `starrocks_audit_event` | silver | statement, login or logout (`event_key`); SQL masked, credentials redacted | in the product |
 | | `starrocks_audit_table_access` | silver | statement and referenced table | in the product |
-| | `mv_starrocks_user_day`, `_product_day`, `_table_day`, `_slow_failed`, `_login_day` | gold views | day and dimension | refreshed hourly |
+| | `mv_starrocks_user_day`, `_product_day`, `_table_day`, `_slow_failed`, `_login_day` | gold views | day and dimension | refreshed twice a day |
 | `polaris` | `polaris_catalog_event_pg_brz`, `polaris_scan_report_pg_brz`, `polaris_commit_report_pg_brz` | bronze | source row as pulled | in the product (source: 30 days) |
 | | `polaris_catalog_event` | silver | catalog event (`BEFORE_`/`AFTER_`) | in the product |
 | | `polaris_scan_report`, `polaris_commit_report` | silver | Iceberg scan or commit report; `metadata` holds the Spark `app-id` | in the product |
-| | `mv_polaris_table_read_day`, `_table_write_day`, `_catalog_change`, `_principal_day` | gold views | day and dimension | refreshed hourly |
+| | `mv_polaris_table_read_day`, `_table_write_day`, `_catalog_change`, `_principal_day` | gold views | day and dimension | refreshed twice a day |
 | `airflow` | `airflow_dag_run_db_brz`, `airflow_task_instance_db_brz`, `airflow_task_history_db_brz`, `airflow_log_db_brz` | bronze | view row version as pulled | in the product (source: kept by Airflow) |
 | | `airflow_dag_run`, `airflow_task_attempt` | silver | DAG run; task try (latest version) | in the product |
 | | `airflow_audit_log` | silver | audit log entry | in the product |
-| | `mv_airflow_run_day`, `_task_failure_day`, `_user_action_day`, `_failed_run` | gold views | day and dimension; failed run | refreshed hourly |
+| | `mv_airflow_run_day`, `_task_failure_day`, `_user_action_day`, `_failed_run` | gold views | day and dimension; failed run | refreshed twice a day |
 | `lineage` | `lineage_openlineage_event_s3_brz` | bronze | OpenLineage event file | in the product (source: 30 days) |
 | | `lineage_run`, `lineage_dataset`, `lineage_column` | silver | run; run, direction and dataset; run, column edge and transformation | in the product |
-| | `lineage_table_latest`, `lineage_column_latest` | gold tables | table written by Spark; its column | updated hourly, incrementally |
-| | `mv_lineage_table_edge_day`, `_column_edge_day`, `_run_day` | gold views | day and edge; day and app | refreshed hourly |
+| | `lineage_table_latest`, `lineage_column_latest` | gold tables | table written by Spark; its column | updated twice a day, incrementally |
+| | `mv_lineage_table_edge_day`, `_column_edge_day`, `_run_day` | gold views | day and edge; day and app | refreshed twice a day |
 
 Every environment loads the platform-wide records (one StarRocks, one Polaris, one Airflow, one lineage bucket) into its own namespace, so each holds every product's activity: filter on `data_product` / `environment` (or `catalog`, `product`, `environment` for lineage; `lakehouse` is production, `lakehouse_uat` uat, `lakehouse_dev` dev).
 
@@ -174,12 +174,13 @@ Each source has an [Apache Ossie](https://github.com/apache/ossie) `0.3.0.dev0` 
 
 | Source | Load (Airflow, `audit-main-` / `audit-uat-`) | Views refresh | Catch-up after an outage | First deployment |
 |---|---|---|---|---|
-| `starrocks` | `starrocks_audit` at minute 20 | minute 35 | up to the staging table's 7 days | `starrocks_deploy` |
-| `polaris` | `polaris_audit` at minute 50 | minute 05 | up to 30 days | `polaris_deploy` |
-| `airflow` | `airflow_audit` at minute 35 | minute 45 | everything (Airflow keeps its rows) | `airflow_deploy` |
-| `lineage` | `lineage_audit` at minute 5 (bronze, silver, gold) | minute 15 | up to 30 days | `lineage_deploy` |
+| `starrocks` | `starrocks_audit` at 08:20 and 20:20 | 08:35 and 20:35 | up to the staging table's 7 days | `starrocks_deploy` |
+| `polaris` | `polaris_audit` at 10:50 and 22:50 | 11:05 and 23:05 | up to 30 days | `polaris_deploy` |
+| `airflow` | `airflow_audit` at 09:35 and 21:35 | 09:45 and 21:45 | everything (Airflow keeps its rows) | `airflow_deploy` |
+| `lineage` | `lineage_audit` at 07:05 and 19:05 (bronze, silver, gold) | 07:15 and 19:15 | up to 30 days | `lineage_deploy` |
 
-- **Views** refresh hourly at their subproject's minute; a view whose source table doesn't exist yet is deployed by the next run after it does.
+- **Schedule**: twice a day (UTC), 12 hours apart, one source per hour so only one source's Spark runs (prod and uat) are active at a time; a time missed while the platform was down runs once when it comes back (`catchup` is off), and the watermark or checkpoint picks up everything since the last run.
+- **Views** refresh twice a day, 10 to 15 minutes after their subproject's load; a view whose source table doesn't exist yet is deployed by the next run after it does.
 - **Fresh load**: the manual `<project>_reset` workflows empty a subproject's tables and checkpoints ([details](#fresh-load-of-a-subproject-project_reset)).
 - **Reprocessing one silver table**: delete only its checkpoint (`<checkpoint_path>/<project>/<table or source>`); merges are idempotent.
 - **Failed runs**: each task retries once after 5 minutes; the next scheduled run catches up from its watermark or checkpoint. Runs that fail together after the machine slept with `The provided token has expired` need Polaris restarted (platform [Observability](https://github.com/cdiogo1979/opensource-lakehouse-infra/blob/main/docs/reference/observability.md#failures-after-the-machine-slept)).
@@ -226,16 +227,16 @@ Nothing in this repository holds a password, key, or token, and nothing should.
 ```text
 workflows/                 One JSON file per Airflow DAG (see the reference below), per subproject
   starrocks/                 subproject "starrocks" (StarRocks query audit; see Subprojects)
-    starrocks_audit.json       hourly (minute 20): StarRocks audit log into bronze, then the two silver tables
+    starrocks_audit.json       twice a day (08:20, 20:20): StarRocks audit log into bronze, then the two silver tables
     starrocks_deploy.json      manual: creates the bronze table
   polaris/                   subproject "polaris" (Polaris catalog audit; see Subprojects)
-    polaris_audit.json         hourly (minute 50): Polaris events and scan and commit reports into bronze, then silver
+    polaris_audit.json         twice a day (10:50, 22:50): Polaris events and scan and commit reports into bronze, then silver
     polaris_deploy.json        manual: creates the three bronze tables
   airflow/                   subproject "airflow" (Airflow job audit; see Subprojects)
-    airflow_audit.json         hourly (minute 35): changed DAG runs and task tries and new audit log rows into bronze, then silver
+    airflow_audit.json         twice a day (09:35, 21:35): changed DAG runs and task tries and new audit log rows into bronze, then silver
     airflow_deploy.json        manual: creates the four bronze tables
   lineage/                   subproject "lineage" (Spark lineage; see Subprojects)
-    lineage_audit.json         hourly (minute 5): new OpenLineage event files into bronze, then runs, datasets and column lineage into silver
+    lineage_audit.json         twice a day (07:05, 19:05): new OpenLineage event files into bronze, then runs, datasets and column lineage into silver
     lineage_deploy.json        manual: creates the bronze table
   <project>/<project>_reset.json  manual, irreversible: empties a subproject's tables and checkpoints for a fresh load
 dags/
@@ -531,13 +532,13 @@ The deploy adds `lakehouse-mv sha256=...` to the front of each view's comment; i
 
 ### `starrocks`: StarRocks query audit
 
-Every audit event of the shared StarRocks instance (queries, logins, and platform activity such as materialized-view refreshes and the reconcilers' grants), landed every hour. Built by intent `20261125-starrocks-query-audit`; the design is in `aidlc-docs/current/` until the intent closes, then in `aidlc-docs/knowledge/starrocks/`.
+Every audit event of the shared StarRocks instance (queries, logins, and platform activity such as materialized-view refreshes and the reconcilers' grants), landed twice a day. Built by intent `20261125-starrocks-query-audit`; the design is in `aidlc-docs/current/` until the intent closes, then in `aidlc-docs/knowledge/starrocks/`.
 
 ```text
 StarRocks FE --AuditLoader (platform)--> staging table starrocks_audit_db__.starrocks_audit_tbl__ (7 days)
-  --starrocks_audit at :20, task 1: bronze_ingestion.py (watermark - 30 min, credentials redacted)--> bronze starrocks_audit_event_fe_brz
+  --starrocks_audit at 08:20 and 20:20, task 1: bronze_ingestion.py (watermark - 30 min, credentials redacted)--> bronze starrocks_audit_event_fe_brz
   --task 2: silver_processing.py--> starrocks_audit_event, starrocks_audit_table_access
-  --views refresh at :35--> mv_starrocks_* (masked only)
+  --views refresh at 08:35 and 20:35--> mv_starrocks_* (masked only)
 ```
 
 There is one StarRocks instance, so every environment (prod, uat and dev) pulls the same real audit stream into its own bronze table.
@@ -559,26 +560,26 @@ There is one StarRocks instance, so every environment (prod, uat and dev) pulls 
 - **Retention**: nothing deletes rows from bronze or silver. Only the slow/failed view keeps 30 days.
 - **Shared logic**: `notebooks/common/audit_sql.py` (pure Python, tested with examples and Hypothesis properties in `tests/starrocks/`).
 - **Connection to StarRocks**: the platform's `lakehouse_starrocks.connect()`: as the product writer (`srv-audit-writer`, with the run's token) in Airflow, as yourself in Jupyter (it asks for your StarRocks/LDAP password and never stores it). The writer and the audit product's owners and developers need `SELECT` on the staging table, granted by the platform. Host, port and TLS come from the platform, never from this repository.
-- **First deployment** (with the platform's audit intent): the platform applies `data-products/audit.yaml`, installs the AuditLoader plugin and the staging table, grants `SELECT` on it, and ships `lakehouse_starrocks`; run `audit-uat-starrocks_deploy` (then `audit-main-...`) to create bronze; `starrocks_audit` then runs hourly and the views are deployed with the bundle.
+- **First deployment** (with the platform's audit intent): the platform applies `data-products/audit.yaml`, installs the AuditLoader plugin and the staging table, grants `SELECT` on it, and ships `lakehouse_starrocks`; run `audit-uat-starrocks_deploy` (then `audit-main-...`) to create bronze; `starrocks_audit` then runs twice a day and the views are deployed with the bundle.
 - **In dev (Jupyter)**: run `deploy/deploy_bronze_table.py`, then `bronze/bronze_ingestion.py` (real audit rows; `lookback_minutes` in `TASK_ARGS_VALUES`), then `silver/silver_processing.py`; create views by hand in `audit_lhdev` from the files in `materialized_views/starrocks/`. Without StarRocks, `ops/ops_generate_sample_events.py` fills bronze with synthetic rows instead.
 - **Operations**:
-  - a failed task retries once after 5 minutes; the next hourly run continues from the bronze watermark and the silver checkpoint;
+  - a failed task retries once after 5 minutes; the next scheduled run continues from the bronze watermark and the silver checkpoint;
   - missed runs are caught up automatically for gaps up to the staging table's 7 days; to re-read further back, run the bronze task with a larger `lookback_minutes` (up to 10080);
   - to reprocess everything, delete the checkpoint `<checkpoint_path>/starrocks/starrocks_audit_event` (only this one) and run `starrocks_audit`: the insert-only merge adds only missing rows;
   - `unparsed` rows (payload unreadable) are kept with the raw payload and counted in the run's summary log; gold views ignore them;
   - re-running `starrocks_deploy` is safe: it never alters an existing table and fails if the columns differ from the contract.
-  - duplicate silver rows (two loads at once through one checkpoint, as two catch-up runs did on 2026-12-02): trigger the manual `starrocks_remove_duplicates` with `{"starrocks_remove_duplicates": {"confirm": "prod"}}` in `task_args` (`uat` in `audit-uat-...`), outside minutes 20 to 30. It rewrites only the days that hold a duplicate key, keeps one row per key (for events the earliest `loaded_at`), and changes nothing when there are none (`notebooks/common/dedup_tables.py`).
+  - duplicate silver rows (two loads at once through one checkpoint, as two catch-up runs did on 2026-12-02): trigger the manual `starrocks_remove_duplicates` with `{"starrocks_remove_duplicates": {"confirm": "prod"}}` in `task_args` (`uat` in `audit-uat-...`), outside its load (08:20 to 08:30 and 20:20 to 20:30). It rewrites only the days that hold a duplicate key, keeps one row per key (for events the earliest `loaded_at`), and changes nothing when there are none (`notebooks/common/dedup_tables.py`).
 - **Limits**: tables named in SQL are found by a tokenizer, not a full parser, so unusual syntax can be missed; audit rows older than the staging table's 7 days can't be pulled again.
 
 ### `polaris`: Polaris catalog audit
 
-Every call to the Polaris catalog (loads, commits, creates, drops, renames; principals, roles and grants) and every Iceberg table read and write reported to Polaris, landed every hour. Spark (Jupyter and Airflow) reports its scans and commits; StarRocks reports its scans as its catalog identity `service-account-srv-starrocks`. Built by intent `20261126-polaris-catalog-audit` with the platform's `20261126-polaris-audit-capture`; the design is in `aidlc-docs/current/` until the intent closes, then in `aidlc-docs/knowledge/polaris/`.
+Every call to the Polaris catalog (loads, commits, creates, drops, renames; principals, roles and grants) and every Iceberg table read and write reported to Polaris, landed twice a day. Spark (Jupyter and Airflow) reports its scans and commits; StarRocks reports its scans as its catalog identity `service-account-srv-starrocks`. Built by intent `20261126-polaris-catalog-audit` with the platform's `20261126-polaris-audit-capture`; the design is in `aidlc-docs/current/` until the intent closes, then in `aidlc-docs/knowledge/polaris/`.
 
 ```text
 Polaris --persisted by the platform (30 days)--> StarRocks catalog polaris_audit.audit_export.{polaris_events, polaris_scan_reports, polaris_commit_reports}
-  --polaris_audit at :50, task 1: bronze_ingestion.py (per source: watermark - 30 min)--> *_pg_brz (3)
+  --polaris_audit at 10:50 and 22:50, task 1: bronze_ingestion.py (per source: watermark - 30 min)--> *_pg_brz (3)
   --task 2: silver_processing.py--> polaris_catalog_event, polaris_scan_report, polaris_commit_report
-  --views refresh at :05--> mv_polaris_* (no payloads, properties or filters)
+  --views refresh at 11:05 and 23:05--> mv_polaris_* (no payloads, properties or filters)
 ```
 
 There is one Polaris, so every environment (prod, uat and dev) pulls the same real stream into its own bronze tables.
@@ -598,19 +599,19 @@ There is one Polaris, so every environment (prod, uat and dev) pulls the same re
 - **Semantic model**: `semantic_models/polaris/polaris.yml` (`audit_polaris`); see [Semantic models](#semantic-models).
 - **Connection**: the platform's `lakehouse_starrocks.connect()`, as for `starrocks`; the product file's `platform_sources.polaris_audit: read` gives the writer, owners and developers the catalog `polaris_audit` (config `polaris_audit_source`).
 - **Shared logic**: `notebooks/common/polaris_audit.py` (pure Python, reusing `audit_sql`'s actors and scope; tested with examples and Hypothesis properties in `tests/polaris/`).
-- **First deployment**: after the platform intent, run `audit-uat-polaris_deploy` (then `audit-main-...`) to create bronze; `polaris_audit` then runs hourly and the views are deployed with the bundle. In dev (Jupyter): `deploy/deploy_bronze_tables.py`, `bronze/bronze_ingestion.py`, `silver/silver_processing.py`.
+- **First deployment**: after the platform intent, run `audit-uat-polaris_deploy` (then `audit-main-...`) to create bronze; `polaris_audit` then runs twice a day and the views are deployed with the bundle. In dev (Jupyter): `deploy/deploy_bronze_tables.py`, `bronze/bronze_ingestion.py`, `silver/silver_processing.py`.
 - **Operations**: a failed source doesn't stop the others, but fails the task (it retries once); missed runs are caught up for gaps up to Polaris's 30 days (`lookback_minutes` up to 43200); to reprocess a source, delete only its checkpoint `<checkpoint_path>/polaris/<silver table>`.
 - **Limits**: some Polaris operations record only their `AFTER_` event (for example `LOAD_TABLE`), so `incomplete` in `mv_polaris_principal_day` counts only failures of operations that record both phases; Polaris doesn't record its `CHECK_EXISTS_TABLE` calls (platform filter) or a table-creating write's commit report; events still buffered when Polaris stops abruptly are lost; StarRocks scans name StarRocks' catalog identity, not the person who ran the query (that is in `starrocks`).
 
 ### `airflow`: Airflow job audit
 
-Every Airflow DAG run and task try of every product's workflows (who or what triggered it, how it ended, how long it took and how late it started), and Airflow's audit log (task state changes, CLI commands, UI and API actions by user), landed every hour. Built by intent `20261130-airflow-job-audit` with the platform's `20261130-airflow-audit-exposure`; the design is in `aidlc-docs/current/` until the intent closes, then in `aidlc-docs/knowledge/airflow/`.
+Every Airflow DAG run and task try of every product's workflows (who or what triggered it, how it ended, how long it took and how late it started), and Airflow's audit log (task state changes, CLI commands, UI and API actions by user), landed twice a day. Built by intent `20261130-airflow-job-audit` with the platform's `20261130-airflow-audit-exposure`; the design is in `aidlc-docs/current/` until the intent closes, then in `aidlc-docs/knowledge/airflow/`.
 
 ```text
 Airflow's metadata database --exposed by the platform--> StarRocks catalog airflow_audit.audit_export.{airflow_dag_runs, airflow_task_instances, airflow_task_instance_history, airflow_log}
-  --airflow_audit at :35, task 1: bronze_ingestion.py (per source: changed since watermark - 30 min)--> airflow_*_db_brz (4)
+  --airflow_audit at 09:35 and 21:35, task 1: bronze_ingestion.py (per source: changed since watermark - 30 min)--> airflow_*_db_brz (4)
   --task 2: silver_processing.py--> airflow_dag_run, airflow_task_attempt (latest version), airflow_audit_log (insert-only)
-  --views refresh at :45--> mv_airflow_* (no argument values, extra, commands or hosts)
+  --views refresh at 09:45 and 21:45--> mv_airflow_* (no argument values, extra, commands or hosts)
 ```
 
 There is one Airflow, so every environment (prod, uat and dev) pulls the same real stream into its own bronze tables.
@@ -631,20 +632,20 @@ There is one Airflow, so every environment (prod, uat and dev) pulls the same re
 - **Connection**: the platform's `lakehouse_starrocks.connect()`, as for `starrocks`; the product file's `platform_sources.airflow_audit: read` gives the writer, owners and developers the catalog `airflow_audit` (config `airflow_audit_source`).
 - **Latest version**: runs and tries change while they run, so silver upserts them on their natural key (run id; DAG, run, task, map index and try number), replacing a row only with a newer `updated_at`. `event_date` (the partition: the day the run was due, or the try's first known time) is set once and never updated.
 - **Shared logic**: `notebooks/common/airflow_audit.py` (pure Python, reusing `audit_sql`'s actors and `polaris_audit`'s redaction; tested with examples and Hypothesis properties in `tests/airflow/`).
-- **First deployment**: after the platform intent, run `audit-uat-airflow_deploy` (then `audit-main-...`) to create bronze; `airflow_audit` then runs hourly and the views are deployed with the bundle. In dev (Jupyter): `deploy/deploy_bronze_tables.py`, `bronze/bronze_ingestion.py`, `silver/silver_processing.py`.
+- **First deployment**: after the platform intent, run `audit-uat-airflow_deploy` (then `audit-main-...`) to create bronze; `airflow_audit` then runs twice a day and the views are deployed with the bundle. In dev (Jupyter): `deploy/deploy_bronze_tables.py`, `bronze/bronze_ingestion.py`, `silver/silver_processing.py`.
 - **Operations**: a failed source doesn't stop the others, but fails the task (it retries once); missed runs are caught up from the watermark (Airflow keeps its rows); to reprocess a source, delete only its checkpoint `<checkpoint_path>/airflow/<source>` (`dag_run`, `task_instance`, `task_history`, `audit_log`: one per source, since two sources feed `airflow_task_attempt`). The platform's `start-airflow` drops and re-creates the views for about a minute; a run in that window fails and the next one catches up.
 - **Limits**: a task that never ran (try 0) and is later scheduled as try 1 keeps a stale try-0 row; Airflow hides only the secrets it knows of in its audit log, and run arguments are as triggered (secret-named keys are redacted here); a DAG id outside `<product>-main|uat-<workflow>` has no product.
 
 ### `lineage`: Spark lineage
 
-The tables and columns every Spark session reads and writes (Airflow runs and Jupyter, every product), with the Airflow DAG and task that ran it and the Spark application ID, landed every hour. Built by intent `20261202-spark-lineage-audit` with the platform's `20261202-spark-openlineage-capture`; the design is in `aidlc-docs/current/` until the intent closes, then in `aidlc-docs/knowledge/lineage/`.
+The tables and columns every Spark session reads and writes (Airflow runs and Jupyter, every product), with the Airflow DAG and task that ran it and the Spark application ID, landed twice a day. Built by intent `20261202-spark-lineage-audit` with the platform's `20261202-spark-openlineage-capture`; the design is in `aidlc-docs/current/` until the intent closes, then in `aidlc-docs/knowledge/lineage/`.
 
 ```text
 Spark sessions (every product) --OpenLineage, by the platform--> RustFS bucket lakehouse-lineage (30 days)
-  --lineage_audit at :05, task 1: bronze_ingestion.py (file stream, new files only)--> lineage_openlineage_event_s3_brz
+  --lineage_audit at 07:05 and 19:05, task 1: bronze_ingestion.py (file stream, new files only)--> lineage_openlineage_event_s3_brz
   --task 2: silver_processing.py (three streams)--> lineage_run, lineage_dataset (merged), lineage_column (insert-only)
   --task 3: gold_processing.py (changed tables only)--> lineage_table_latest, lineage_column_latest
-  --views refresh at :15--> mv_lineage_* (names, counts and states only)
+  --views refresh at 07:15 and 19:15--> mv_lineage_* (names, counts and states only)
 ```
 
 There is one platform bucket, so every environment (prod, uat and dev) reads the same events into its own bronze table.
@@ -668,7 +669,7 @@ There is one platform bucket, so every environment (prod, uat and dev) reads the
 - **Merges**: a run's events arrive in parts (START, RUNNING, COMPLETE): silver keeps the earliest start, the latest end, the most advanced state and every value once known; datasets keep newer values without blanking known ones; `event_date` (the partition: the day in the object key) is set once. Replays and reordered events give the same rows.
 - **Latest lineage (gold tables)**: a write is an output with the row count Spark reports for data writes (a stream reading a table and `create_table` report none). Each run of `gold_processing.py` recomputes only the tables whose silver rows were merged since its watermark (`source_loaded_at`, per gold table) and merges them; columns a table no longer has are deleted. The gold tables are in the namespace, so analysts (MV database only) don't see them.
 - **Shared logic**: `notebooks/common/lineage_audit.py` (pure Python, reusing `audit_sql`'s credential redaction; tested with examples and Hypothesis properties in `tests/lineage/`).
-- **First deployment**: after the platform intent, run `audit-uat-lineage_deploy` (then `audit-main-...`) to create bronze; `lineage_audit` then runs hourly and the views are deployed with the bundle. In dev (Jupyter): `deploy/deploy_bronze_tables.py`, `bronze/bronze_ingestion.py`, `silver/silver_processing.py`.
+- **First deployment**: after the platform intent, run `audit-uat-lineage_deploy` (then `audit-main-...`) to create bronze; `lineage_audit` then runs twice a day and the views are deployed with the bundle. In dev (Jupyter): `deploy/deploy_bronze_tables.py`, `bronze/bronze_ingestion.py`, `silver/silver_processing.py`.
 - **Operations**: a failed silver table doesn't stop the others, but fails the task (it retries once); missed runs are caught up for gaps up to the bucket's 30 days (the file stream accepts files up to 31 days old); to reprocess a silver table, delete only its checkpoint `<checkpoint_path>/lineage/<silver table>`; to re-read the bucket, delete `<checkpoint_path>/lineage/lineage_openlineage_event_s3_brz` (bronze then holds the files twice, which silver absorbs).
 - **Limits**:
   - **Sources Spark doesn't report**: a DataFrame made from collected rows (`createDataFrame`: rows from an API, a JDBC read collected first, pandas) has no input: the starrocks, polaris and airflow bronze pulls (rows fetched from StarRocks) have no upstream. The silver jobs keep each micro-batch a DataFrame, and the platform's OpenLineage extension gives their writes column lineage from bronze (also through the Python UDFs, as `TRANSFORMATION` from every column the UDF reads). A `MERGE` target that is also read as input is still marked `self_reference` and left out of the gold edges.

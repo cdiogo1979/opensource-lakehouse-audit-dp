@@ -23,7 +23,7 @@ Every subproject has a folder with the **same name** under `workflows/` and `not
 ```text
 workflows/
 └── starrocks/
-    ├── starrocks_audit.json         hourly bronze pull, then silver load
+    ├── starrocks_audit.json         twice-a-day bronze pull, then silver load
     └── starrocks_deploy.json        manual: creates the bronze table
 notebooks/
 ├── common/                 shared by every subproject (audit_sql.py: SQL masking and classification)

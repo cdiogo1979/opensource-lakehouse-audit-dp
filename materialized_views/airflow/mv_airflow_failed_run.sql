@@ -1,7 +1,7 @@
 CREATE MATERIALIZED VIEW ${mv_database}.mv_airflow_failed_run
 COMMENT 'Failed Airflow DAG runs, one row each: DAG, data product, environment, workflow, run, how and by whom it was triggered, start, end and duration, the names of its arguments (never their values) and the tasks with a failed try.'
 PARTITION BY event_date
-REFRESH ASYNC START('2026-12-01 00:45:00') EVERY (INTERVAL 1 HOUR)
+REFRESH ASYNC START('2026-12-01 09:45:00') EVERY (INTERVAL 12 HOUR)
 AS
 SELECT
     r.event_date,
