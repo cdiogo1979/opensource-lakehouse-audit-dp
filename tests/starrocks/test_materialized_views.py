@@ -40,7 +40,7 @@ def test_platform_file_rules(name):
 def test_hourly_refresh_after_the_silver_load_partitioned_by_day(name):
     sql = text(name)
     assert "\nPARTITION BY event_date\n" in sql
-    assert "\nREFRESH ASYNC START('2026-11-26 00:35:00') EVERY (INTERVAL 1 HOUR)\n" in sql
+    assert "\nREFRESH ASYNC START('2026-11-26 08:35:00') EVERY (INTERVAL 12 HOUR)\n" in sql
 
 
 @pytest.mark.parametrize("name", NAMES)

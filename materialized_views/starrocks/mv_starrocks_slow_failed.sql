@@ -1,7 +1,7 @@
 CREATE MATERIALIZED VIEW ${mv_database}.mv_starrocks_slow_failed
 COMMENT 'StarRocks queries of the last 30 days that failed or ran 60 seconds or more, one row each, with the masked SQL text (literals as ?) and digest only.'
 PARTITION BY event_date
-REFRESH ASYNC START('2026-11-26 00:35:00') EVERY (INTERVAL 1 HOUR)
+REFRESH ASYNC START('2026-11-26 08:35:00') EVERY (INTERVAL 12 HOUR)
 PROPERTIES ("partition_ttl" = "30 DAY")
 AS
 SELECT

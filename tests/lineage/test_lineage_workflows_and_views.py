@@ -23,7 +23,7 @@ def text(name):
 
 def test_the_hourly_load_runs_at_5_bronze_then_silver_then_gold():
     spec = workflow("lineage_audit")
-    assert spec["apiVersion"] == "lakehouse.local/workflow/v1" and spec["name"] == "lineage_audit" and spec["schedule"] == "5 * * * *"
+    assert spec["apiVersion"] == "lakehouse.local/workflow/v1" and spec["name"] == "lineage_audit" and spec["schedule"] == "5 7,19 * * *"
     bronze_task, silver_task, gold_task = spec["tasks"]
     assert (bronze_task["name"], bronze_task["entrypoint"]) == ("lineage_audit_brz_load", "bronze/bronze_ingestion.py")
     assert (silver_task["name"], silver_task["entrypoint"], silver_task["runs_after"]) == ("lineage_load", "silver/silver_processing.py", ["lineage_audit_brz_load"])
@@ -56,7 +56,7 @@ def test_exactly_the_planned_views_exist():
 def test_platform_file_rules_and_refresh(name):
     sql = text(name)
     assert re.match(
-        r"CREATE MATERIALIZED VIEW \$\{mv_database\}\." + name + r"\nCOMMENT '[^';]+'\nPARTITION BY event_date\nREFRESH ASYNC START\('2026-12-02 00:15:00'\) EVERY \(INTERVAL 1 HOUR\)\nAS\n", sql
+        r"CREATE MATERIALIZED VIEW \$\{mv_database\}\." + name + r"\nCOMMENT '[^';]+'\nPARTITION BY event_date\nREFRESH ASYNC START\('2026-12-02 07:15:00'\) EVERY \(INTERVAL 12 HOUR\)\nAS\n", sql
     )
     assert ";" not in sql
     assert set(re.findall(r"\$\{[^}]*\}", sql)) == {"${mv_database}", "${catalog}", "${namespace}"}

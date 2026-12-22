@@ -2,7 +2,7 @@
   "apiVersion": "lakehouse.local/workflow/v1",
   "name": "lineage_audit",
   "description": "Hourly Spark lineage load at minute 5 (other loads: 20, 35, 50): new OpenLineage event files from the platform's lineage bucket into lineage_openlineage_event_s3_brz; runs, datasets and column lineage merged into silver; then the latest lineage per table and per column (lineage_table_latest, lineage_column_latest) for the tables that changed. Gold views refresh at minute 15.",
-  "schedule": "5 * * * *",
+  "schedule": "5 7,19 * * *",
   "tags": [
     "lineage",
     "audit",

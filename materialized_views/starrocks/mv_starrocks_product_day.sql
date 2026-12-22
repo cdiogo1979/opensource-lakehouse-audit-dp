@@ -1,7 +1,7 @@
 CREATE MATERIALIZED VIEW ${mv_database}.mv_starrocks_product_day
 COMMENT 'StarRocks queries per day, data product, environment and statement category: queries, failed queries, distinct users, scanned bytes and query time. Events with no known data product are left out. No SQL text.'
 PARTITION BY event_date
-REFRESH ASYNC START('2026-11-26 00:35:00') EVERY (INTERVAL 1 HOUR)
+REFRESH ASYNC START('2026-11-26 08:35:00') EVERY (INTERVAL 12 HOUR)
 AS
 SELECT
     event_date,
