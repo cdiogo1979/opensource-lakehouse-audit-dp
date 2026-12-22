@@ -1,7 +1,7 @@
 CREATE MATERIALIZED VIEW ${mv_database}.mv_polaris_catalog_change
 COMMENT 'Polaris catalog changes (create, drop, rename, register of tables, views and namespaces, and changes to catalogs, principals, roles, grants, policies), one row per call: first time, principal, operation, object, and whether it completed (an AFTER event exists, otherwise the call failed or was denied). No event properties.'
 PARTITION BY event_date
-REFRESH ASYNC START('2026-11-27 00:05:00') EVERY (INTERVAL 1 HOUR)
+REFRESH ASYNC START('2026-11-27 11:05:00') EVERY (INTERVAL 12 HOUR)
 AS
 SELECT
     event_date,

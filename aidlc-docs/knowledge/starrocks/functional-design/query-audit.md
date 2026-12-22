@@ -68,7 +68,7 @@ Consolidated current design of the `starrocks` subproject's audit pipeline: rule
 - **BR-40** No view selects `sql_text` or `payload`. `mv_starrocks_slow_failed` exposes `sql_masked` and `digest` only.
 - **BR-41** Silver is partitioned by the identity of `event_date`, so the views can be partitioned by `event_date` in line with it.
 - **BR-42** Slow means `query_time_ms >= 60000` (FD-Q5). `mv_starrocks_slow_failed` keeps the last 30 days (FD-Q6) by partition time-to-live (`partition_ttl = "30 DAY"`, partitioned by `event_date`). Fallback if StarRocks refuses it in dev: filter `event_date >= date_sub(current_date(), 30)`; if that is refused too, keep all history and record the deviation.
-- **BR-43** Views refresh hourly, starting at minute 35, after the hh:20 silver load.
+- **BR-43** Views refresh every 12 hours, at 08:35 and 20:35, after the 08:20 and 20:20 load (hourly at minute 35 before 2026-12-22).
 
 ## Environments and retention
 - **BR-50** The deploy, bronze and silver notebooks run in `dev`, `uat` and `prod`. The optional sample generator runs only in `dev` and refuses others; it requires `--events` to be an integer from 1 to 100000 and `--seed` an integer.
@@ -238,9 +238,9 @@ The enrichment logic is one pure function, `enrich_payload(query_id, event_time,
 | Non-numeric numeric field | Null (BR-15) |
 | Spark or merge failure mid-run | Task fails; Airflow retries once after 300 s; the checkpoint replays the batch; insert-only merge prevents duplicates |
 | Lost or deleted checkpoint | Next run reprocesses all of bronze; insert-only merge prevents duplicates (slower run only) |
-| Run longer than 2400 s | Task times out and retries; the next hourly run continues from the checkpoint |
+| Run longer than 2400 s | Task times out and retries; the next scheduled run continues from the checkpoint |
 | Missed or failed bronze runs | The next run starts at the bronze watermark minus the lookback: gaps up to the staging table's 7 days are recovered (BR-35) |
-| StarRocks unreachable or login refused | The bronze task fails and retries once after 300 s; silver then processes nothing new; the next hourly run catches up |
+| StarRocks unreachable or login refused | The bronze task fails and retries once after 300 s; silver then processes nothing new; the next scheduled run catches up |
 
 ## 7. Testable properties (PBT-01)
 Partial PBT is enforced (PBT-02, -03, -07, -08, -09). Framework: Hypothesis (PBT-09), with the fixed seed from `tests/workload_foundation/conftest.py` (PBT-08).

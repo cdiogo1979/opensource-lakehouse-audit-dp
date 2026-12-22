@@ -1,7 +1,7 @@
 CREATE MATERIALIZED VIEW ${mv_database}.mv_airflow_task_failure_day
 COMMENT 'Airflow task tries per day, data product, environment, workflow, DAG and task: attempts (tries that ran), failed and retried attempts, tasks skipped because an upstream task failed, the highest try number and the average try duration in seconds.'
 PARTITION BY event_date
-REFRESH ASYNC START('2026-12-01 00:45:00') EVERY (INTERVAL 1 HOUR)
+REFRESH ASYNC START('2026-12-01 09:45:00') EVERY (INTERVAL 12 HOUR)
 AS
 SELECT
     event_date,

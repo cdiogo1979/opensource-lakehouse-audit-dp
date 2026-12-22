@@ -1,7 +1,7 @@
 CREATE MATERIALIZED VIEW ${mv_database}.mv_airflow_run_day
 COMMENT 'Airflow DAG runs per day (the day each run was due), data product, environment, workflow, DAG, run type, actor type and state: runs, failed runs, and average and longest run duration and delay after the run was due, in seconds.'
 PARTITION BY event_date
-REFRESH ASYNC START('2026-12-01 00:45:00') EVERY (INTERVAL 1 HOUR)
+REFRESH ASYNC START('2026-12-01 09:45:00') EVERY (INTERVAL 12 HOUR)
 AS
 SELECT
     event_date,

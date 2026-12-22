@@ -24,7 +24,7 @@ def text(name):
 def test_the_hourly_load_runs_at_35_bronze_then_silver():
     spec = workflow("airflow_audit")
     assert spec["apiVersion"] == "lakehouse.local/workflow/v1" and spec["name"] == "airflow_audit"
-    assert spec["schedule"] == "35 * * * *"
+    assert spec["schedule"] == "35 9,21 * * *"
     bronze_task, silver_task = spec["tasks"]
     assert (bronze_task["name"], bronze_task["entrypoint"]) == ("airflow_audit_brz_load", "bronze/bronze_ingestion.py")
     assert (silver_task["name"], silver_task["entrypoint"], silver_task["runs_after"]) == ("airflow_audit_load", "silver/silver_processing.py", ["airflow_audit_brz_load"])
@@ -58,7 +58,7 @@ def test_platform_file_rules_and_refresh(name):
     assert re.match(r"CREATE MATERIALIZED VIEW \$\{mv_database\}\." + name + r"\nCOMMENT '[^';]+'\n", sql)
     assert ";" not in sql
     assert set(re.findall(r"\$\{[^}]*\}", sql)) == {"${mv_database}", "${catalog}", "${namespace}"}
-    assert "PARTITION BY event_date" in sql and "REFRESH ASYNC START('2026-12-01 00:45:00') EVERY (INTERVAL 1 HOUR)" in sql
+    assert "PARTITION BY event_date" in sql and "REFRESH ASYNC START('2026-12-01 09:45:00') EVERY (INTERVAL 12 HOUR)" in sql
     assert set(re.findall(r"\$\{catalog\}\.\$\{namespace\}\.(\w+)", sql)) <= SILVER
 
 

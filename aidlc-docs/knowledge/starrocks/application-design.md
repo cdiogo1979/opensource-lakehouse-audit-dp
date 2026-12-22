@@ -1,13 +1,13 @@
 # Application Design — `starrocks` subproject (StarRocks query audit)
 
-Every audit event of the shared StarRocks instance, landed hourly in the `audit` product. Current since 2026-11-26; history: the [StarRocks Query Audit intent archive](../../archive/20261125-starrocks-query-audit/intent-summary.md). Functional design: [`functional-design/query-audit.md`](functional-design/query-audit.md).
+Every audit event of the shared StarRocks instance, landed twice a day in the `audit` product. Current since 2026-11-26; history: the [StarRocks Query Audit intent archive](../../archive/20261125-starrocks-query-audit/intent-summary.md). Functional design: [`functional-design/query-audit.md`](functional-design/query-audit.md).
 
 ## Flow
 ```text
 StarRocks FE --AuditLoader (platform)--> starrocks_audit_db__.starrocks_audit_tbl__ (7 days, UTC)
-  --starrocks_audit at :20, task 1 bronze/bronze_ingestion.py (watermark - 30 min, redacted)--> starrocks_audit_event_fe_brz
+  --starrocks_audit at 08:20 and 20:20, task 1 bronze/bronze_ingestion.py (watermark - 30 min, redacted)--> starrocks_audit_event_fe_brz
   --task 2 silver/silver_processing.py (availableNow stream, insert-only merge)--> starrocks_audit_event, starrocks_audit_table_access
-  --views refresh at :35--> mv_starrocks_user_day, _product_day, _table_day, _slow_failed, _login_day (masked only)
+  --views refresh at 08:35 and 20:35--> mv_starrocks_user_day, _product_day, _table_day, _slow_failed, _login_day (masked only)
 ```
 
 ## Components
@@ -17,7 +17,7 @@ StarRocks FE --AuditLoader (platform)--> starrocks_audit_db__.starrocks_audit_tb
 | Bronze deploy | `deploy/deploy_bronze_table.py`, `workflows/starrocks/starrocks_deploy.json` (manual) | Creates or checks bronze (Iceberg v2, Parquet, `days(event_time)`); never alters |
 | Bronze ingestion | `bronze/bronze_ingestion.py`, task 1 of `workflows/starrocks/starrocks_audit.json` | Pulls the staging table through `lakehouse_starrocks.connect()` from the bronze watermark minus `lookback_minutes` (default 30); chunks of 20000; redacts; appends |
 | Silver | `silver/silver_processing.py`, task 2 | Streams bronze (`availableNow`, checkpoint `<checkpoint_path>/starrocks/starrocks_audit_event`); enriches each micro-batch as a DataFrame with one Python UDF (`audit_sql.silver_event_rows`: event and table accesses); dedups by `event_key`; insert-only MERGE into both silver tables (partitioned by `event_date`) |
-| Gold | `materialized_views/starrocks/*.sql` | Five hourly views partitioned by `event_date`; never `sql_text` or `payload`; slow/failed keeps 30 days (`partition_ttl`) |
+| Gold | `materialized_views/starrocks/*.sql` | Five twice-a-day views partitioned by `event_date`; never `sql_text` or `payload`; slow/failed keeps 30 days (`partition_ttl`) |
 | Dev samples | `ops/ops_generate_sample_events.py` | Optional synthetic bronze rows, dev only |
 
 ## Decisions

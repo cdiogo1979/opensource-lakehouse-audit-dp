@@ -21,7 +21,7 @@ Consolidated from intent `20261202-spark-lineage-audit` (rules LR-1 to LR-28 as 
 - Incremental: each gold table's watermark is its `source_loaded_at`; the high-water mark is the silver tables' latest commit time (snapshot metadata); tables with silver runs, datasets or columns loaded in (watermark, high-water] are recomputed and MERGEd; columns a table no longer has are deleted by markers in the MERGE source.
 
 ## Views (LR-22, LR-23)
-Read silver only; names, counts, states and durations; table edges without `self_reference` or unresolved tables; refresh `START` in the past, every hour at minute 15.
+Read silver only; names, counts, states and durations; table edges without `self_reference` or unresolved tables; refresh `START` in the past, every 12 hours, at 07:15 and 19:15 (hourly at minute 15 before 2026-12-22).
 
 ## Reset (LR-28)
 Only when `confirm` equals the environment: per existing table `DELETE FROM` then `expire_snapshots` (retain the empty current snapshot); delete `<checkpoint_path>/lineage`.

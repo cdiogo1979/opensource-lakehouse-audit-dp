@@ -1,16 +1,16 @@
 # Application Design — `airflow` subproject (Airflow job audit)
 
-Every Airflow DAG run, task try and audit log entry, for every product's workflows, landed hourly in the `audit` product. Current since 2026-11-30; history: the [Airflow Job Audit intent archive](../../archive/20261130-airflow-job-audit/intent-summary.md). Functional design: [`functional-design/job-audit.md`](functional-design/job-audit.md). Platform side: `opensource-lakehouse-infra` intent `20261130-airflow-audit-exposure` (`docs/reference/airflow.md#audit-exposure`).
+Every Airflow DAG run, task try and audit log entry, for every product's workflows, landed twice a day in the `audit` product. Current since 2026-11-30; history: the [Airflow Job Audit intent archive](../../archive/20261130-airflow-job-audit/intent-summary.md). Functional design: [`functional-design/job-audit.md`](functional-design/job-audit.md). Platform side: `opensource-lakehouse-infra` intent `20261130-airflow-audit-exposure` (`docs/reference/airflow.md#audit-exposure`).
 
 ## Flow
 ```text
 Airflow 3.3 metadata database --read-only views by the platform (every row; Airflow keeps its rows)-->
   StarRocks JDBC catalog airflow_audit.audit_export.{airflow_dag_runs, airflow_task_instances, airflow_task_instance_history, airflow_log}
-  --airflow_audit at :35, task 1 bronze/bronze_ingestion.py (per source: changed since watermark - 30 min)--> airflow_dag_run_db_brz,
+  --airflow_audit at 09:35 and 21:35, task 1 bronze/bronze_ingestion.py (per source: changed since watermark - 30 min)--> airflow_dag_run_db_brz,
      airflow_task_instance_db_brz, airflow_task_history_db_brz, airflow_log_db_brz
   --task 2 silver/silver_processing.py (availableNow per source)--> airflow_dag_run, airflow_task_attempt (latest version, upsert),
      airflow_audit_log (insert-only)
-  --views refresh at :45--> mv_airflow_run_day, _task_failure_day, _user_action_day, _failed_run (no argument values, extra, commands or hosts)
+  --views refresh at 09:45 and 21:45--> mv_airflow_run_day, _task_failure_day, _user_action_day, _failed_run (no argument values, extra, commands or hosts)
 ```
 
 ## Source contract (AD-1, owned by the platform)
@@ -23,7 +23,7 @@ Four Postgres views in Airflow's database, read as `airflow_audit_reader` over T
 | Bronze deploy | `deploy/deploy_bronze_tables.py`, workflow `airflow_deploy` (manual) | Creates or checks the four bronze tables; never alters |
 | Bronze ingestion | `bronze/bronze_ingestion.py`, task `airflow_audit_brz_load` | Per source on its change column from watermark minus `lookback_minutes` (default 30); bronze keeps every version pulled |
 | Silver | `silver/silver_processing.py`, task `airflow_audit_load` | Per source: `availableNow` stream, checkpoint `<checkpoint_path>/airflow/<source>` (two sources feed `airflow_task_attempt`), enrichment as a Python UDF (`airflow_audit.silver_row`) over the micro-batch DataFrame, latest per key by window, MERGE (upsert on the natural key with newer `updated_at`, `event_date` and `first_copied_at` write-once; log insert-only) |
-| Gold | `materialized_views/airflow/*.sql` | Four hourly views partitioned by `event_date`, reading silver only |
+| Gold | `materialized_views/airflow/*.sql` | Four twice-a-day views partitioned by `event_date`, reading silver only |
 
 ## Decisions
 - **Latest version, not history**: runs and tries change while they run; silver keeps the latest (bronze keeps every version pulled, for reprocessing).

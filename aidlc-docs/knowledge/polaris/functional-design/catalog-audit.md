@@ -51,7 +51,7 @@ Consolidated current design of the `polaris` subproject's pipeline: rules, entit
 - **PR-27** Streams: `availableNow`, checkpoint `<checkpoint_path>/polaris/<silver table>` (AD-6); enrichment as a Python UDF over the micro-batch DataFrame (since 2026-12-02; formerly on the driver in chunks of 20000), dedup by window, nothing counted. A missing bronze table fails the source with "bronze table <name> not found: run the polaris_deploy workflow first".
 
 ## Gold (FR-5)
-- **PR-30** Four StarRocks async views in `${mv_database}`, refreshed hourly from minute 5 (AD-4), partitioned by `event_date`, reading silver only; no view selects `payload`, `properties`, `metadata` or `filter_expression` (NFR-4):
+- **PR-30** Four StarRocks async views in `${mv_database}`, refreshed every 12 hours from 11:05 (AD-4; hourly from minute 5 before 2026-12-22), partitioned by `event_date`, reading silver only; no view selects `payload`, `properties`, `metadata` or `filter_expression` (NFR-4):
   - `mv_polaris_table_read_day`: per `event_date`, `environment`, `data_product`, `catalog_name`, `namespace`, `table_name`, `principal`, `actor_type`, `engine`: scans, result data files, bytes scanned (sum of `total_file_size_bytes`), planning time;
   - `mv_polaris_table_write_day`: per `event_date`, `environment`, `data_product`, `catalog_name`, `namespace`, `table_name`, `principal`, `actor_type`, `operation`: commits, records added and removed, data files added and removed, bytes added and removed;
   - `mv_polaris_catalog_change`: `ddl` and `admin` events, one row per call: `event_date`, first `event_time`, `request_id`, `principal`, `actor_type`, `operation`, `operation_category`, `resource_type`, `catalog_name`, `namespace`, `object_name`, `data_product`, `environment`, `completed` (an `after` row exists);
@@ -112,10 +112,10 @@ Four views (PR-30) over the silver tables; none exposes `payload`, `properties`,
 ## Flow
 ```text
 polaris_audit.audit_export.{polaris_events, polaris_scan_reports, polaris_commit_reports}   (platform, 30 days)
-  --polaris_audit at :50, task polaris_audit_brz_load (bronze_ingestion.py)--> *_pg_brz          (PR-1 to PR-6)
+  --polaris_audit at 10:50 and 22:50, task polaris_audit_brz_load (bronze_ingestion.py)--> *_pg_brz          (PR-1 to PR-6)
   --task polaris_audit_load (silver_processing.py), availableNow per table--> polaris_catalog_event,
      polaris_scan_report, polaris_commit_report                                                  (PR-10 to PR-27)
-  --StarRocks async views at :05--> mv_polaris_table_read_day, _table_write_day, _catalog_change, _principal_day (PR-30)
+  --StarRocks async views at 11:05 and 23:05--> mv_polaris_table_read_day, _table_write_day, _catalog_change, _principal_day (PR-30)
 ```
 
 ## C1 `notebooks/common/polaris_audit.py` (pure)

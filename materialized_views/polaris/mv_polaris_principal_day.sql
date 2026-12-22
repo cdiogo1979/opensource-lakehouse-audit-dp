@@ -1,7 +1,7 @@
 CREATE MATERIALIZED VIEW ${mv_database}.mv_polaris_principal_day
 COMMENT 'Polaris catalog activity per day, principal, actor type, data product, environment and operation category: calls (AFTER events), attempts (BEFORE events) and incomplete calls (attempts without a completion: failed or denied).'
 PARTITION BY event_date
-REFRESH ASYNC START('2026-11-27 00:05:00') EVERY (INTERVAL 1 HOUR)
+REFRESH ASYNC START('2026-11-27 11:05:00') EVERY (INTERVAL 12 HOUR)
 AS
 SELECT
     event_date,
